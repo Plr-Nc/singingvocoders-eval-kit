@@ -276,7 +276,7 @@ python run_eval.py --ref r/ --deg d/ -o out --align none      # 对照组：关�
 2. **定位**：`hfcurve` 找频段拐点，`hftime` 找时刻与起音/长音
 3. **归因**：`ring`（架构）/ `hnr_bias`（稀释）/ `hfcurve` 形态（宽带 vs 窄带）
 
-### 已知局限（写论文时必须一起声明）
+### 已知局限
 
 - **`f0` 的数值路径只用 stub pyworld 验证过代码路径**（自检 RMSE 0.0000 / 相关 1.0000），
   未验证 pyworld 真实行为。装上后必须重跑确认。
@@ -287,13 +287,13 @@ python run_eval.py --ref r/ --deg d/ -o out --align none      # 对照组：关�
 - **`mask_coverage` 跨文件不同**（示例 0.36~0.61），即 Δgap 覆盖的频带比例不同，
   跨文件比 Δgap 时要同时报这一列。
 - **没有可闻性结论**：全部指标都是偏离量，判可闻性须另做 ABX/MOS。
-- **没有与文献可比的通用指标**（mel L1 / HF L1 / MR-STFT），无法直接和外部 benchmark 对数字。
+- **没有通用频谱指标**：mel L1 / HF L1 / MR-STFT 未实现。
 - **没有分组统计**（音域/性别/是否训练集内歌手），平均值会掩盖"只在高音区崩"。
 
 ### 三个已写出但未纳入的脚本
 
 `eval_alias.py`（高频带混叠代理，非 AHR）、`eval_smooth.py`（频谱过平滑）、
-`eval_timbre.py`（LTAS 音色代理，**不是 SPK-SIM**）。裁定为不进论文正文：
+`eval_timbre.py`（LTAS 音色代理，**不是 SPK-SIM**）。未纳入的原因：
 前两者与 `hfcurve` 高带档位重叠或在示例上无信号（过平滑 −0.09 dB、
 LTAS 相关 0.9983），第三个本就不能替代歌手相似度。文件保留、仍可直接
 `python singeval/eval_smooth.py ...` 运行，但不在 `run_eval --only` 列表里。
@@ -313,7 +313,7 @@ LTAS 相关 0.9983），第三个本就不能替代歌手相似度。文件保�
   最大的缺口——工具包此前**完全没有音高维度**。缺 pyworld 时标
   `backend=unavailable` 正常退出
 - 新增 `eval_ring.py`：固定频率振铃音检测。上采样声码器的高频伪影有两条独立
-  架构来源（arXiv:2512.20211：非线性激活折叠 / ConvTranspose 镜像+振铃音），
+  架构来源（非线性激活折叠 / ConvTranspose 镜像+振铃音），
   HFDiag 的能量比无法区分；本脚本专测后者
 - 新增 `eval_hfcurve.py`：1 kHz 步长频段扫描，把 HFDiag 从"一个聚合数"变成
   "随频率变化的曲线"，消除"换架构必须重新标定频段"这个软肋
@@ -429,7 +429,7 @@ v1.0.4 里 `reliable = (len(lags)==1) or ...` 让单窗分支直接通过，而 
 | 3 | MCD 跑 10 秒**全程无进度** | 以为卡死 |
 | 4 | 配对**区分大小写**：`Song_A` vs `song_a` 配不上 | Windows 上莫名 0 对 |
 | 5 | `--only mcd,mcd` **不去重**，跑两遍 | 浪费时间 |
-| 6 | **MCD 后端降级警告被吞**：用 mfcc 后端却不说，数值与文献不可比 | **可能把不可比的数写进论文** |
+| 6 | **MCD 后端降级警告被吞**：用 mfcc 后端却不说，数值与其他后端不可比 | **可能误用不可比的数** |
 | 7 | PESQ 失败返回 `-1/-2` **写进了 detail.csv**，污染 ALL.csv | 被误读成"分数很低" |
 
 其他：新增 `--verbose` 实时看进度；`-o` 误传文件名会自动纠正并提示。
