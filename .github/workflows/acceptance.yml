@@ -27,3 +27,9 @@ jobs:
 
       - name: HFDiag instrument selftest
         run: python selftest_hfdiag.py
+
+      - name: HFDiag validation suite
+        run: |
+          python validation/validate.py
+          python validation/validate_edge.py
+          python validation/validate_real.py

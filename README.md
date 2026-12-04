@@ -122,21 +122,30 @@ singeval --ref ref/ --deg deg/ -o out/
 
 HFDiag 另有 `--align auto|none`（默认 auto）与 `--max-lag-ms 200`。
 
-## 两个工件的关系
+## 与旧 hfdiag-validation 仓库的关系
 
-本项目有两个对外产物，职责不同，**HFDiag 的算法实现是同一份**（仓库侧由脚本从
-`singeval/eval_hfdiag.py` 程序化提取，不手抄）：
+`hfdiag-validation` 的内容已**合并进本仓库的 `validation/`**，那边不再单独维护。
+合并前 HFDiag 算法有三份副本（小组项目一份、旧仓库一份、本仓库一份），靠提取脚本
+手工保持同步；合并后**只剩 `singeval/eval_hfdiag.py` 一份实现**，
+`validation/hfdiag.py` 与 `validation/common.py` 只是转发垫片。
 
-| | 本工具包（eval-kit） | [hfdiag-validation](https://github.com/Plr-Nc/hfdiag-validation) |
-|---|---|---|
-| 定位 | **评测工具**，四个指标一起跑 | **单指标的仪器验证仓库** |
-| 内容 | MCD / LSD / PESQ / HFDiag + 统一入口 + 示例素材 | 仅 HFDiag + 标定/边界/真实数据三套自检 |
-| 面向 | 组员、跑实验的人 | 审稿人、想核实这个指标是否可信的人 |
-| 自检 | `acceptance.py`、`selftest_hfdiag.py` | `validate.py`、`validate_edge.py`、`validate_real.py` |
-| 安装 | `pip install -e .`（包名 `singeval`） | 无包，直接 `python analyze.py` |
+| 旧位置 | 现在的位置 |
+|---|---|
+| `analyze.py` / `report.py` | `validation/analyze.py` / `validation/report.py` |
+| `validate.py` / `validate_edge.py` / `validate_real.py` | `validation/` 同名文件 |
+| `TOOL-GUIDE.md` | `validation/TOOL-GUIDE.md` |
+| `hfdiag.py`（371 行算法副本） | `validation/hfdiag.py`（**垫片，零实现**） |
+| `common.py`（副本） | `validation/common.py`（**垫片，零实现**） |
 
-**数值必须一致**：同一对音频在两边跑 HFDiag，`delta_harm_db` / `delta_gap_db` 应逐位相同。
-若不一致，说明有一侧没同步，先查同步再往下走。
+```bash
+python validation/validate.py         # 仪器刻度、时移特异性、增益线性
+python validation/validate_edge.py    # 边界输入、参数边界、确定性
+python validation/validate_real.py    # 真实音频（无素材时跳过）
+python validation/analyze.py --ref 参考目录 --deg 待测目录 -o out/
+```
+
+`validate.py` 与 `validate_edge.py` 自己合成测试信号，零素材也能跑；
+`validate_real.py` 和 `analyze.py` 的实跑需要自备音频。详见 `validation/README.md`。
 
 ## 四个指标
 
