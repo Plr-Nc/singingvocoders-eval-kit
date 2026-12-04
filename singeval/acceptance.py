@@ -108,7 +108,10 @@ except Exception as _e:
 
 print('\n[5] 示例数据跑通')
 ex_ref, ex_deg = ROOT / 'examples' / 'ref', ROOT / 'examples' / 'deg'
-if ex_ref.is_dir() and ex_deg.is_dir():
+# 必须要求真的有 wav，不能只看目录在不在：仓库用 .gitkeep 保留了空目录，
+# 只判 is_dir() 会让 acceptance 去跑空目录 → 0 对 → 返回 2 → 误报失败。
+_has_wav = ex_ref.is_dir() and ex_deg.is_dir() and any(ex_ref.glob('*.wav'))
+if _has_wav:
     r = subprocess.run([PY, str(HERE / 'run_eval.py'),
                         '--ref', str(ex_ref), '--deg', str(ex_deg),
                         '-o', str(HERE / '_acceptance_out')],
@@ -119,7 +122,7 @@ if ex_ref.is_dir() and ex_deg.is_dir():
         print('   ' + (r.stdout + r.stderr).strip().splitlines()[-1][:200])
         fails.append('examples')
 else:
-    print('   ⏭ 跳过（无 examples/ 目录）')
+    print('   ⏭ 跳过（examples/ 下没有音频素材）')
 
 # 清理本脚本产生的临时文件，不留垃圾
 import shutil as _sh
