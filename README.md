@@ -289,8 +289,11 @@ python run_eval.py --ref r/ --deg d/ -o out --align none      # 对照组：关�
 
 - **`f0` 的数值路径只用 stub pyworld 验证过代码路径**（自检 RMSE 0.0000 / 相关 1.0000），
   未验证 pyworld 真实行为。装上后必须重跑确认。
-- **`ring` 门限未标定**：`--min-excess-db 6` / `--min-stability 0.5` 是拍的。
-  首次使用先看参考自身 `ring_ref_excess_db` 的分布再定。
+- **`ring` 门限已在真实 40 对上标定**：`ring_excess_db` 中位 1.96 / p75 5.50 /
+  p90 6.57 / max 10.45 dB；>5 dB 的检出其 `ring_ref_excess_db` 均 ≤+2 dB
+  （ref 该处本来没峰）。默认 6 dB 检出 10/40，8 dB 只检出 1/40。
+  ⚠ 它**不能唯一归因到 ConvTranspose**：两个不同声码器系统上同一首歌检出的
+  频率几乎一致，更可能是共有的上游环节引入的
 - **`hfcurve` 高频段不稳**：示例上 5–6 kHz 只有 2/4 个文件过 30 帧阈值，
   纳入低帧行会翻号。**必须按 `frames_used>=30` 过滤后再取中位。**
 - **`mask_coverage` 跨文件不同**（示例 0.36~0.61），即 Δgap 覆盖的频带比例不同，
