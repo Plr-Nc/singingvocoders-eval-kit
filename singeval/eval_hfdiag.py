@@ -91,6 +91,7 @@ LAG_DEADZONE_MS = 1.0
 
 FIELDS = ["file", "delta_harm_db", "delta_harm_adj", "delta_gap_db", "delta_hrr_db", "hf_p25_db",
           "level_db", "frames_used", "frames_total", "frames_pct", "mask_coverage",
+          "outlier_frames_pct",
           "lag_ms", "lag_status", "lag_reliable", "lag_psr", "params"]
 
 # FIELDS 里的非数值列。调用方做 np.isfinite / 数值比较时必须跳过，
@@ -193,6 +194,13 @@ def estimate_lag(ref, deg, sr, max_ms=200.0, win_s=3.0, max_windows=8, tol_ms=1.
         return _lag_result(reason="音频过短")
     max_lag_s = max_ms / 1000.0
     win = min(n, int(round(win_s * sr)))
+    # 短切片（2–6 s）自适应缩窗，避免强退单窗后只能靠 PSR≥400：
+    # 声码器重建相位，真实整体平移 30 ms 的 PSR 实测只有 22，
+    # 3–5 s 单句切片因此几乎必然 unreliable、放弃对齐。
+    # 缩窗后继续走多窗交叉验证，PSR 门限与多窗判据一条都不松。
+    min_win = max(1024, int(round(1.0 * sr)))
+    if win > 0 and n < 2 * win and n >= 2 * min_win:
+        win = max(min_win, n // 2)
     k = max(1, n // win) if win > 0 else 1
     k = min(k, max_windows)
     # 均匀铺开窗口，覆盖整段
@@ -389,7 +397,9 @@ def hfdiag_one(ref_path, deg_path, a) -> dict:
     dh = np.full(nf, np.nan)
     dg = np.full(nf, np.nan)
     cov = np.full(nf, np.nan)
-    for j in np.flatnonzero(keep):
+    cand = np.flatnonzero(keep)
+    outlier_frames = 0
+    for j in cand:
         m = frame_mask(db[:, j], a.peak_db, a.min_dist, a.alpha)
         if m is None:
             continue
@@ -398,11 +408,17 @@ def hfdiag_one(ref_path, deg_path, a) -> dict:
         if min(rin, rout, din, dout) <= 0:
             continue
         vh, vg = 10*np.log10(din/rin), 10*np.log10(dout/rout)
-        # 物理范围保护：单帧偏差超过 ±60 dB 说明能量比失真（DC、近静音、异常文件），该帧不可信
+        # 物理范围保护：单帧偏差超过 ±60 dB 说明能量比失真（DC、近静音、异常文件），该帧不可信。
+        # 但"静默丢弃"会让劣质声码器的大面积塌陷变成幸存者偏差——留下来的中位数反而体面。
+        # 所以计数并落盘 outlier_frames_pct，把防御性丢弃变成可见的失效信号。
         if abs(vh) > MAX_FRAME_DB or abs(vg) > MAX_FRAME_DB:
+            outlier_frames += 1
             continue
         dh[j], dg[j] = vh, vg
         cov[j] = m.mean()
+
+    # 分母用候选帧（过能量门限的帧），不是总帧数——只有候选帧才谈得上"被超界丢掉"
+    outlier_pct = round(outlier_frames / max(cand.size, 1), 4)
 
     valid = np.isfinite(dh) & np.isfinite(dg)
     nu = int(valid.sum())
@@ -411,6 +427,7 @@ def hfdiag_one(ref_path, deg_path, a) -> dict:
                  delta_gap_db=np.nan, delta_hrr_db=np.nan, hf_p25_db=np.nan,
                  level_db=level, frames_used=nu, frames_total=nf,
                  frames_pct=round(nu/max(nf,1),4), mask_coverage=np.nan,
+                 outlier_frames_pct=outlier_pct,
                  lag_ms=lag_ms, lag_status=lag_status, lag_reliable=lag_reliable,
                  lag_psr=lag_psr, params=params_str(a))
     if nu < 5:
@@ -523,6 +540,7 @@ def main():
         "hf_p25_median": med("hf_p25_db"),
         "level_db_median": med("level_db"),
         "mask_coverage_median": med("mask_coverage"),
+        "outlier_frames_pct_median": med("outlier_frames_pct"),
         "frames_pct_median": med("frames_pct"),
         "mask_coverage_range": (f'{min(col("mask_coverage")):.2f}-{max(col("mask_coverage")):.2f}'
                                 if col("mask_coverage") else "nan"),
@@ -543,6 +561,10 @@ def main():
     print(f"\n{'='*54}\n结论（看这两行就够）\n{'='*54}")
     print(f"  高频偏离 : {morph}，{gap}")
     print(f"  局部最差 : hf_p25={p25:+.2f} dB   电平差 : {lv:+.2f} dB（仅诊断）")
+    out = summary["outlier_frames_pct_median"]
+    if np.isfinite(out) and out > 0.05:
+        print(f"  ⚠ 超界帧占比中位 {out*100:.1f}% —— 这些帧因 |偏差|>60 dB 被丢弃，"
+              f"留下来的中位数可能偏乐观；先看 outlier_frames_pct 再引用")
     print(f"  ⚠ 偏离 ≠ 质量。判可闻性需另做 ABX / MOS。\n{'='*54}")
     n_skip = len(pairs) - len(col("delta_harm_db"))
     (warn if n_skip else ok)(f"处理完成：{len(col('delta_harm_db'))}/{len(pairs)} 个文件有效")

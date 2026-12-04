@@ -29,11 +29,13 @@ HFDiag 的 Δharm/Δgap 是能量比，两条来源都只读成"空隙被填充"
 ----
 · 只能检出**频率固定**的伪影；宽带混叠见 eval_alias.py。
 · 幅度接近噪声底时不稳定，`ring_excess_db` 低于 3 dB 的行不要引用。
-· 门限已在真实 40 对（ref vs local4000 / pretrained 各 20）上标定：
-  `ring_excess_db` 中位 1.96 / p75 5.50 / p90 6.57 / max 10.45 dB；
-  所有 >5 dB 的检出其 `ring_ref_excess_db` 都 ≤ +2 dB（ref 该处本来没峰）。
-  默认 `--min-excess-db 6` 检出 10/40（25%），`8` 只检出 1/40——
-  6~7 dB 这一簇是真实新增窄带音，8 dB 以上只剩极端个例。
+· 门限已在真实 40 对（ref vs local4000 / pretrained 各 20）上标定。
+  选峰改为「先筛窄峰再取最大」后：`ring_excess_db` 中位 7.43 dB，
+  6/7/8/10 dB 分别检出 **33 / 24 / 17 / 6 每 40**。
+  所有检出峰的 `ring_ref_excess_db` ≤ +1.02（ref 该处没有峰）。
+· **excess 高不等于能归因**：40 对里 15 首两个系统都检出，其中只有 6 首
+  检出频率相差 <200 Hz（4091.3 / 6018.5 / 13576.7 Hz 等）——
+  跨系统频率一致才是真伪影的强证据。报数前建议用两个系统交叉确认。
 · 判据不能区分"哪个模块引入"，只能告诉你"这里有固定频率的新增窄带音"。
 
 用法
@@ -50,6 +52,7 @@ from io import StringIO
 from pathlib import Path
 
 import numpy as np
+from scipy.signal import find_peaks
 
 try:
     from .common import Progress, die, ok, pair_files, warn, write_csv, write_summary
@@ -125,15 +128,42 @@ def ring_one(ref_path, deg_path, a):
 
     ex_d = local_excess(pd, half)
     ex_r = local_excess(pr, half)
-    seg = ex_d[i0:i1]
+    seg = np.nan_to_num(ex_d[i0:i1], nan=-np.inf)
     if seg.size < 8 or not np.any(np.isfinite(seg)):
         return None
-    k = int(np.nanargmax(seg)) + i0
-    excess = float(ex_d[k] - ex_r[k])
-    width = peak_width(ex_d, k)
-    stab = block_stability(deg, a.n_fft, a.hop, a.sr, float(fr[k]))
-    found = int(excess >= a.min_excess_db and width <= a.max_width_bin
-                and stab >= a.min_stability)
+
+    # 先筛窄峰、再取最大 —— 原先是 argmax 之后再筛，会导致
+    # "5.5 dB 的宽包络隆起"挡住"4.5 dB / 100% 稳定的窄振铃音"，
+    # 宽峰把真正的窄峰掩护掉。判据一条没松，只是换了筛选顺序。
+    idxs, _ = find_peaks(seg)
+    if idxs.size == 0:
+        idxs = np.array([int(np.argmax(seg))])
+    cands = []
+    for ii in idxs:
+        k = int(ii) + i0
+        ex = float(ex_d[k] - ex_r[k])
+        w = peak_width(ex_d, k)
+        if ex >= a.min_excess_db and w <= a.max_width_bin:
+            cands.append((k, ex, w))
+    # block_stability 要对全段做 STFT，贵；只给 excess 最高的少数候选算，
+    # 这不是放宽判据（通过的仍是同一套三项门限），只是省掉明显没戏的峰。
+    cands.sort(key=lambda t: -t[1])
+    best = None
+    for k, ex, w in cands[:8]:
+        st = block_stability(deg, a.n_fft, a.hop, a.sr, float(fr[k]))
+        if st >= a.min_stability and (best is None or ex > best[1]):
+            best = (k, ex, w, st)
+
+    if best is not None:
+        k, excess, width, stab = best
+        found = 1
+    else:
+        # 没检出时也报一个诊断用的最强原始峰（它可能是宽包络，不能算振铃音）
+        k = int(np.argmax(seg)) + i0
+        excess = float(ex_d[k] - ex_r[k])
+        width = peak_width(ex_d, k)
+        stab = block_stability(deg, a.n_fft, a.hop, a.sr, float(fr[k]))
+        found = 0
     return dict(file=Path(deg_path).name, ring_found=found,
                 ring_freq_hz=round(float(fr[k]), 2), ring_excess_db=round(excess, 4),
                 ring_stability=round(stab, 4), ring_width_bin=int(width),
@@ -205,7 +235,7 @@ def main():
         top = max(hit, key=lambda r: r["ring_excess_db"])
         print(f"  最强：{top['file']}  {top['ring_freq_hz']:.1f} Hz  "
               f"+{top['ring_excess_db']:.2f} dB  稳定度 {top['ring_stability']:.2f}")
-    print("  ⚠ 门限已按真实 40 对标定（6 dB → 10/40）；要更严格用 --min-excess-db 8")
+    print("  ⚠ 门限按真实 40 对标定：6 dB→33/40，8 dB→17/40，10 dB→6/40；跨系统频率一致才是强证据")
     print(f"{'='*54}")
     ok(f"处理完成：{len(rows)}/{len(pairs)}")
     return 0

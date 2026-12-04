@@ -199,6 +199,7 @@ python singeval/eval_hfdiag.py --ref ref/ --deg deg/ -o hfdiag.csv
 | `level_db` | 整体电平差（诊断用） |
 | `mask_coverage` | 谐波掩码覆盖率（数据质量） |
 | `frames_pct` | 有效帧占比（太低则结果不可信） |
+| `outlier_frames_pct` | 候选中因 \|偏差\|>60 dB 被丢弃的帧占比。异常高说明"有效帧中位数"可能是幸存者偏差，先查它再引用主指标 |
 
 **报数用中位数**（`*_median`）在 `summary.csv` 里。
 
@@ -296,11 +297,12 @@ python run_eval.py --ref r/ --deg d/ -o out --align none      # 对照组：关�
 
 - **`f0` 的数值路径只用 stub pyworld 验证过代码路径**（自检 RMSE 0.0000 / 相关 1.0000），
   未验证 pyworld 真实行为。装上后必须重跑确认。
-- **`ring` 门限已在真实 40 对上标定**：`ring_excess_db` 中位 1.96 / p75 5.50 /
-  p90 6.57 / max 10.45 dB；>5 dB 的检出其 `ring_ref_excess_db` 均 ≤+2 dB
-  （ref 该处本来没峰）。默认 6 dB 检出 10/40，8 dB 只检出 1/40。
-  ⚠ 它**不能唯一归因到 ConvTranspose**：两个不同声码器系统上同一首歌检出的
-  频率几乎一致，更可能是共有的上游环节引入的
+- **`ring` 门限已在真实 40 对上标定**：选峰改为「先筛窄峰再取最大」后，
+  6 / 8 / 10 dB 分别检出 **33 / 17 / 6 每 40**；所有检出峰的
+  `ring_ref_excess_db` ≤+1 dB（ref 该处没峰）。
+  ⚠ **excess 高不等于能归因**：40 对里 15 首两个系统都检出，只有 6 首频率
+  相差 <200 Hz——跨系统一致才是强证据，报数前建议交叉确认。
+  它**不能唯一归因到 ConvTranspose**：更可能是两个系统共有的上游环节引入的
 - **`hfcurve` 高频段不稳**：示例上 5–6 kHz 只有 2/4 个文件过 30 帧阈值，
   纳入低帧行会翻号。**必须按 `frames_used>=30` 过滤后再取中位。**
 - **`mask_coverage` 跨文件不同**（示例 0.36~0.61），即 Δgap 覆盖的频带比例不同，
