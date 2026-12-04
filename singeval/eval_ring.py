@@ -1,0 +1,205 @@
+#!/usr/bin/env python
+"""固定频率振铃音检测（ConvTranspose 上采样伪影的指纹）。
+
+背景
+----
+上采样声码器的高频伪影有两条独立的架构级来源（arXiv:2512.20211）：
+  1) 非线性激活把谐波折叠回半采样率以下 → 宽带混叠噪声
+  2) ConvTranspose 把低频内容镜像进高频带，并叠加一个**固定频率的振铃音**
+第 2 条是可检测的：它频率固定、与内容无关、全曲都在。HFDiag 的 Δharm/Δgap
+是能量比，两条来源都只读成"空隙被填充"，无法归因。本脚本专门找第 2 条。
+
+判据（为什么不会把正常谐波误判成振铃音）
+----------------------------------------
+正常谐波虽然也是窄带持续音，但**频率随音高移动**——不同音符的谐波在长时
+平均谱（LTAS）里会互相平均掉，只留下平滑包络。固定频率的振铃音则会在 LTAS
+里留成一个尖锐窄峰。所以：
+  · 在 deg 的 LTAS 上找"相对局部中位数超出最多"的窄峰（半高宽 ≤ --max-width-bin）
+  · 要求该峰在时间上稳定：出现过它的 1 秒块占比 ≥ --min-stability
+  · 用 ref 的同一 bin 做对照，输出 deg 相对 ref 的超出量
+三条同时满足才报 `ring_found=1`。
+
+局限
+----
+· 只能检出**频率固定**的伪影；宽带混叠见 eval_alias.py。
+· 幅度接近噪声底时不稳定，`ring_excess_db` 低于 3 dB 的行不要引用。
+· 门限未在真实语料上标定（缺真实 20 对数据），首次使用请先看 ref 自身
+  的 `ring_excess_db` 分布来定 --min-excess-db。
+
+用法
+----
+    python singeval/eval_ring.py --ref 参考目录 --deg 待测目录 -o ring.csv
+    python singeval/eval_ring.py --ref X --deg X -o self.csv      # 自检应全 0
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+import numpy as np
+
+try:
+    from .common import Progress, die, ok, pair_files, warn, write_csv, write_summary
+    from .hf_common import add_args, load_pair, stft_mag, hann
+except ImportError:
+    from common import Progress, die, ok, pair_files, warn, write_csv, write_summary
+    from hf_common import add_args, load_pair, stft_mag, hann
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+
+FIELDS = ["file", "ring_found", "ring_freq_hz", "ring_excess_db", "ring_stability",
+          "ring_width_bin", "ring_ref_excess_db", "ring_deg_excess_db",
+          "frames_total", "lag_ms", "lag_status", "params"]
+NON_NUMERIC_FIELDS = ("file", "lag_status", "params")
+
+
+def ltas(x, n_fft, hop, sr):
+    """长时平均功率谱（线性），返回 (freqs, power)。"""
+    win = hann(n_fft)
+    mag = stft_mag(x, n_fft, hop, win)
+    return np.fft.rfftfreq(n_fft, 1.0 / sr), np.mean(mag ** 2, axis=1)
+
+
+def local_excess(power, half):
+    """每个 bin 相对其局部中位数（±half 个 bin）的超出量，dB。"""
+    p_db = 10 * np.log10(power + 1e-20)
+    pad = np.pad(p_db, (half, half), mode="edge")
+    med = np.array([np.median(pad[i:i + 2 * half + 1]) for i in range(p_db.size)])
+    return p_db - med
+
+
+def peak_width(excess, idx):
+    """峰在 -3 dB 处的全宽（bin）。"""
+    thr = excess[idx] - 3.0
+    lo = idx
+    while lo > 0 and excess[lo - 1] >= thr:
+        lo -= 1
+    hi = idx
+    while hi < excess.size - 1 and excess[hi + 1] >= thr:
+        hi += 1
+    return hi - lo + 1
+
+
+def block_stability(x, n_fft, hop, sr, freq, block_s=1.0):
+    """该频率的窄带峰在多少比例的 1 秒块里出现。"""
+    win = hann(n_fft)
+    mag = stft_mag(x, n_fft, hop, win)
+    i = int(round(freq / (sr / n_fft)))
+    lo, hi = max(0, i - 1), min(mag.shape[0], i + 2)
+    band = np.sum(mag[lo:hi] ** 2, axis=0)
+    if band.size == 0:
+        return 0.0
+    per_block = max(1, int(round(block_s * sr / hop)))
+    nb = band.size // per_block
+    if nb == 0:
+        return float(np.mean(band > np.median(band) * 2))
+    blocks = band[:nb * per_block].reshape(nb, per_block).mean(axis=1)
+    ref = np.median(band)
+    return float(np.mean(blocks > ref * 2.0))
+
+
+def ring_one(ref_path, deg_path, a):
+    ref, deg, lag = load_pair(ref_path, deg_path, a, truncate=True)
+    fr, pr = ltas(ref, a.n_fft, a.hop, a.sr)
+    _, pd = ltas(deg, a.n_fft, a.hop, a.sr)
+    i0 = int(np.searchsorted(fr, a.search_lo))
+    i1 = int(np.searchsorted(fr, a.search_hi))
+    half = max(4, int(round(a.local_hz / (a.sr / a.n_fft))))
+
+    ex_d = local_excess(pd, half)
+    ex_r = local_excess(pr, half)
+    seg = ex_d[i0:i1]
+    if seg.size < 8 or not np.any(np.isfinite(seg)):
+        return None
+    k = int(np.nanargmax(seg)) + i0
+    excess = float(ex_d[k] - ex_r[k])
+    width = peak_width(ex_d, k)
+    stab = block_stability(deg, a.n_fft, a.hop, a.sr, float(fr[k]))
+    found = int(excess >= a.min_excess_db and width <= a.max_width_bin
+                and stab >= a.min_stability)
+    return dict(file=Path(deg_path).name, ring_found=found,
+                ring_freq_hz=round(float(fr[k]), 2), ring_excess_db=round(excess, 4),
+                ring_stability=round(stab, 4), ring_width_bin=int(width),
+                ring_ref_excess_db=round(float(ex_r[k]), 4),
+                ring_deg_excess_db=round(float(ex_d[k]), 4),
+                frames_total=int(pd.size), lag_ms=lag["lag_ms"],
+                lag_status=lag["lag_status"],
+                params=(f"search={a.search_lo:g}-{a.search_hi:g}Hz nfft={a.n_fft} "
+                        f"local={a.local_hz:g}Hz minexcess={a.min_excess_db:g}dB "
+                        f"maxwidth={a.max_width_bin} minstab={a.min_stability:g} "
+                        f"maxdur={a.max_dur:g} align={a.align}"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="固定频率振铃音检测（ConvTranspose 伪影指纹）")
+    ap.add_argument("--ref", required=True, help="参考音频目录（真值）")
+    ap.add_argument("--deg", required=True, help="待测音频目录（生成）")
+    ap.add_argument("-o", "--out", help="明细 CSV 路径")
+    ap.add_argument("--search-lo", type=float, default=2000.0, help="搜索下限 Hz，默认 2000")
+    ap.add_argument("--search-hi", type=float, default=16000.0, help="搜索上限 Hz，默认 16000")
+    ap.add_argument("--local-hz", type=float, default=200.0,
+                    help="局部中位数窗口半宽（Hz），默认 200")
+    ap.add_argument("--min-excess-db", type=float, default=6.0,
+                    help="判定为振铃音的最小超出量（相对 ref），默认 6 dB")
+    ap.add_argument("--max-width-bin", type=int, default=4,
+                    help="窄峰 -3 dB 全宽上限（bin），默认 4")
+    ap.add_argument("--min-stability", type=float, default=0.5,
+                    help="峰在 1 秒块中出现的最小占比，默认 0.5")
+    add_args(ap, max_dur=False)
+    # 本脚本要全文件做 LTAS 平均（截断会削弱"固定频率"的统计意义），
+    # 所以默认不截断；但全文件 STFT 在 5 分钟音频上约 0.85 GB，
+    # 长音频请用 --max-dur 封顶（0 = 不截断，默认）。
+    ap.add_argument("--max-dur", type=float, default=0.0,
+                    help="截断时长（秒），0=不截断（默认）。长音频建议设 60")
+    a = ap.parse_args()
+
+    pairs = pair_files(a.ref, a.deg, limit=a.limit)
+    rows = []
+    with Progress(len(pairs)) as prog:
+        for i, (r, d) in enumerate(pairs, 1):
+            try:
+                row = ring_one(r, d, a)
+                if row:
+                    rows.append(row)
+                else:
+                    warn(f"跳过 {Path(d).name}: 搜索频段内无有效谱（--search-lo/--search-hi 太窄？）")
+            except Exception as e:  # noqa: BLE001
+                warn(f"跳过 {Path(d).name}: {e}")
+            prog.update(i)
+    if not rows:
+        die("没有文件计算成功")
+
+    out = Path(a.out) if a.out else Path("ring.csv")
+    write_csv(out, rows, FIELDS)
+    ex = [r["ring_excess_db"] for r in rows]
+    with redirect_stdout(StringIO()):
+        write_summary(out.with_name(out.stem + "_summary.csv"),
+                      "ring_excess_dB", ex,
+                      extra={"metric": "ring_excess_dB", "n": len(ex),
+                             "ring_found": sum(r["ring_found"] for r in rows),
+                             "params": rows[0]["params"],
+                             "note": "ring_found=1 才算检出固定频率振铃音；"
+                                     "ring_excess_db<3dB 的行不要引用"})
+    n_found = sum(r["ring_found"] for r in rows)
+    print(f"\n{'='*54}")
+    print(f"  检出固定频率振铃音：{n_found}/{len(rows)} 个文件")
+    if n_found:
+        hit = [r for r in rows if r["ring_found"]]
+        top = max(hit, key=lambda r: r["ring_excess_db"])
+        print(f"  最强：{top['file']}  {top['ring_freq_hz']:.1f} Hz  "
+              f"+{top['ring_excess_db']:.2f} dB  稳定度 {top['ring_stability']:.2f}")
+    print("  ⚠ 门限未在真实语料标定：先看 ref 自身的 ring_excess_db 分布再定 --min-excess-db")
+    print(f"{'='*54}")
+    ok(f"处理完成：{len(rows)}/{len(pairs)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

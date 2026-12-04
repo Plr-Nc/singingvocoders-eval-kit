@@ -1,0 +1,11 @@
+#!/usr/bin/env python
+"""兼容入口：`python acceptance.py`（真实实现见 singeval/acceptance.py）"""
+import runpy
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "singeval"))
+
+runpy.run_path(str(HERE / "singeval" / "acceptance.py"), run_name="__main__")

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "singingvocoders-eval-kit"
+version = "1.1.0"
+description = "四指标语音评测工具包：MCD / LSD / PESQ / HFDiag"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Plr-Nc" }]
+keywords = ["speech", "vocoder", "evaluation", "mcd", "pesq", "hfdiag"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+
+dependencies = [
+    "numpy>=1.20",
+    "scipy>=1.7",
+    "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+# MCD 依赖（pyworld 在部分 Python 版本无预编译 wheel；缺它时 MCD 标
+# backend=unavailable 并正常退出，不影响其余三个指标）
+mcd = ["pyworld>=0.3.4"]
+pesq = ["pesq>=0.0.4"]
+all = ["pyworld>=0.3.4", "pesq>=0.0.4"]
+
+[project.scripts]
+singeval = "singeval.run_eval:main"
+
+[tool.setuptools]
+# 只装 singeval 这个包：不在 site-packages 顶层落 common / eval_* 这类通用名模块
+packages = ["singeval"]

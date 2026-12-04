@@ -1,0 +1,21 @@
+# 核心依赖（必需；这三个在 3.9–3.14 上都有预编译 wheel）
+numpy>=1.20
+scipy>=1.7
+soundfile>=0.12
+
+# ── 以下为可选依赖，默认不装 ──────────────────────────────
+#
+# MCD 需要 pyworld。实测 pyworld 目前没有 Python 3.14 的预编译 wheel
+# （3.12 / 3.13 有），若直接取消注释，`pip install -r requirements.txt`
+# 会在 3.14 上整体失败——连核心三个也装不上。所以这里保持注释。
+#
+#   Python <= 3.13：取消下一行注释即可
+#   任意版本：      pip install -e ".[mcd]"
+#
+# 不装 pyworld 也没关系：MCD 会标 backend=unavailable 并正常退出，
+# LSD / PESQ / HFDiag 完全不受影响。
+# pyworld>=0.3.4
+
+# PESQ 需要 pesq（Windows 需 C 编译器）
+#   任意版本：pip install -e ".[pesq]"
+# pesq>=0.0.4
