@@ -50,22 +50,29 @@ python run_eval.py --ref 参考目录 --deg 待测目录 -o 输出目录
 python run_eval.py --ref examples/ref --deg examples/deg -o out
 ```
 
-示例共 4 对。其中 `Alto-1#空空_0001_shift30ms.wav` 是**故意整体错位 30 ms** 的负样本，
-用来展示"时延对齐"这一维的必要性——它的 Δgap 在不做对齐时是 **+2.14 dB**，
-对齐后回到 **−0.23 dB**（同源未错位版本为 −0.09 dB）。可以这样亲眼看到：
+先把一对自己的真实音频放进 `examples/ref/` 与 `examples/deg/`（见顶部说明），
+再试跑：
+
+```bash
+python run_eval.py --ref examples/ref --deg examples/deg -o out
+```
+
+想亲眼看到对齐的作用，可以自备一对素材、让待测音频相对参考**整体延后 30 ms**
+（比如用音频工具把 deg 前插 30 ms 静音），然后对比两种设置：
 
 ```bash
 python singeval/eval_hfdiag.py --ref examples/ref --deg examples/deg -o a.csv                  # 默认自动对齐
 python singeval/eval_hfdiag.py --ref examples/ref --deg examples/deg -o b.csv --align none     # 关闭对齐
 ```
 
+**项目内部实测**（素材不随仓库分发）：这类 30 ms 错位样本的 Δgap 不做对齐时
+**+2.14 dB**，对齐后回到 **−0.23 dB**（同源未错位版本为 −0.09 dB）。
+
 也就是说：**30 ms 的错位足以伪造出比真实声码器差异更大的"伪影"**，
 评测生成音频前必须确认两者是对齐的。
 
-> ⚠ **对齐目前只作用于 HFDiag。** MCD / LSD / PESQ 仍按波形原样比较，
-> 不做时延补偿。所以同一行 `ALL.csv` 里，`Alto-1#空空_0001_shift30ms.wav` 的
-> `hfdiag_*` 是"已对齐"的值，而 `lsd_lsd_db` 是 **7.751 dB**（同源未错位版本 4.938 dB）——
-> 那 2.8 dB 就是错位本身，不是声码器差异。跨指标横向比较时请先确认两条音频是对齐的。
+> ⚠ **对齐目前只作用于 HFDiag 及其衍生指标。** MCD / LSD / PESQ 仍按波形原样比较，
+> 不做时延补偿。同一行 `ALL.csv` 里，`hfdiag_*` 是"已对齐"的值，而 `lsd_*` 仍含错位误差。
 
 ### 对齐的适用边界（方法学声明）
 

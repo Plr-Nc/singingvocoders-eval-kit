@@ -86,6 +86,34 @@ def align_pair(ref, deg, sr, max_lag_ms=200.0, mode="auto"):
     return ref[:n], deg[:n], lag
 
 
+def truncate_pair(ref, deg, max_dur, window_mode, sr):
+    """与 `eval_hfdiag.py` 同语义的时长截断。
+
+    `window_mode="energy"` 时在 ref 上滑窗找能量最高的 `max_dur` 段；
+    `"head"` 时从头取。eval_hfdiag 里这段是内联的（不动已验证的仪器本体），
+    这里保持一致——**改任一侧都要同步另一侧**。
+
+    之前 `load_pair` 只有 head 截断，导致新指标传 `--window-mode energy`
+    时参数被静默忽略（HFDiag 换了窗、hftime/hfcurve 却还在看开头 3 秒）。
+    """
+    if max_dur <= 0:
+        n = min(ref.size, deg.size)
+        return ref[:n], deg[:n]
+    n_max = int(round(max_dur * sr))
+    if ref.size > n_max and window_mode == "energy":
+        step = max(1, int(round(0.1 * sr)))
+        bs, be = 0, -1.0
+        for st in range(0, ref.size - n_max + 1, step):
+            e = float(np.sum(ref[st:st + n_max] ** 2))
+            if e > be:
+                be, bs = e, st
+        ref, deg = ref[bs:bs + n_max], deg[bs:bs + n_max]
+    else:
+        ref, deg = ref[:n_max], deg[:n_max]
+    n = min(ref.size, deg.size)
+    return ref[:n], deg[:n]
+
+
 def load_pair(ref_path, deg_path, a, truncate=True):
     """读入 + 对齐 + （可选）按 max_dur 截断。返回 (ref, deg, lag_info)。"""
     ref, sr_r = load_audio(ref_path, target_sr=a.sr)
@@ -98,9 +126,9 @@ def load_pair(ref_path, deg_path, a, truncate=True):
     ref, deg, lag = align_pair(ref, deg, a.sr,
                                getattr(a, "max_lag_ms", 200.0),
                                getattr(a, "align", "auto"))
-    if truncate and getattr(a, "max_dur", 0) > 0:
-        n_max = int(round(a.max_dur * a.sr))
-        ref, deg = ref[:n_max], deg[:n_max]
+    if truncate:
+        ref, deg = truncate_pair(ref, deg, getattr(a, "max_dur", 0),
+                                 getattr(a, "window_mode", "head"), a.sr)
     return ref, deg, lag
 
 

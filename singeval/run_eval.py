@@ -259,7 +259,7 @@ def merge(outdir: Path, keys):
 # ────────────────────────── 主流程 ──────────────────────────
 def main():
     ap = argparse.ArgumentParser(
-        description='指标一次跑完（默认 MCD / LSD / PESQ / HFDiag；v1.1 起可选 8 个新指标）',
+        description='指标一次跑完（默认 MCD / LSD / PESQ / HFDiag；v1.1 起可选 5 个新指标）',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='示例：\n'
                '  python run_eval.py --ref examples/ref --deg examples/deg -o out\n'
@@ -292,7 +292,7 @@ def main():
         sys.exit(f'未知指标: {bad}\n可选: {", ".join(METRICS)}')
 
     print('=' * 62)
-    print('四指标评测')
+    print('评测')
     print('=' * 62)
 
     n_pairs, fatal = preflight(args)

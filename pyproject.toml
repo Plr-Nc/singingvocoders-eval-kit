@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "singingvocoders-eval-kit"
 version = "1.1.0"
-description = "四指标语音评测工具包：MCD / LSD / PESQ / HFDiag"
+description = "歌唱声码器评测工具包：MCD / LSD / PESQ / HFDiag + 5 个可选指标"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
