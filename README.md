@@ -251,17 +251,23 @@ eval-kit/
 ├── acceptance.py          兼容入口
 ├── selftest_hfdiag.py     兼容入口
 ├── examples/ref|deg/      示例素材（4 对，含 1 条故意错位负样本）
-└── singeval/              真正的实现（pip 安装时只装这个包）
-    ├── run_eval.py        统一入口（默认四项，可 --only 启用扩展指标）
-    ├── stratify.py        音域（L1–L5）/ 声部分层与配对检验（Sign / Wilcoxon）
-    ├── common.py          配对/读音频/写 CSV
-    ├── hf_common.py       v1.1：只读复用 eval_hfdiag 的对齐与逐帧分解
-    ├── eval_mcd.py  eval_lsd.py  eval_pesq.py  eval_hfdiag.py
-    ├── eval_f0.py  eval_ring.py  eval_hfcurve.py  eval_hftime.py  eval_abslevel.py   ← v1.1 保留
-    ├── eval_mrstft.py  eval_ahr_probe.py                                              ← v1.2 新增（MR-STFT/子带 & 模型探针）
-    ├── eval_alias.py  eval_smooth.py  eval_timbre.py                                  ← 实验性/未入默认
-    ├── selftest_hfdiag.py  acceptance.py
-    └── __init__.py
+├── singeval/              主力实现包（pip 安装时只装这个包）
+│   ├── run_eval.py        统一入口（默认四项，可 --only 启用扩展指标）
+│   ├── stratify.py        音域（L1–L5）/ 声部分层与配对检验（Sign / Wilcoxon）
+│   ├── common.py          配对/读音频/写 CSV
+│   ├── hf_common.py       v1.1：只读复用 eval_hfdiag 的对齐与逐帧分解
+│   ├── eval_mcd.py  eval_lsd.py  eval_pesq.py  eval_hfdiag.py
+│   ├── eval_f0.py  eval_ring.py  eval_hfcurve.py  eval_hftime.py  eval_abslevel.py   ← v1.1 保留
+│   ├── eval_mrstft.py  eval_ahr_probe.py                                              ← v1.2 新增（MR-STFT/子带 & 模型探针）
+│   ├── selftest_hfdiag.py  acceptance.py
+│   └── __init__.py
+├── validation/            HFDiag 仪器验证套件（直接调 singeval.eval_hfdiag）
+│   ├── validate.py  validate_edge.py  validate_real.py
+│   └── README.md
+└── legacy/                归档历史/实验脚本（不进主力包，保留可运行）
+    ├── eval_alias.py  eval_smooth.py  eval_timbre.py
+    ├── hfdiag_standalone/ 原独立包装（analyze.py / report.py / 垫片 / 旧指南）
+    └── README.md
 ```
 
 `pip install` 只装 `singeval` 包，**不会**在 `site-packages` 顶层留下 `common` 这类通用名模块。
@@ -316,13 +322,14 @@ python singeval/eval_ahr_probe.py measure --deg probe_deg/ --ref probe_ref/ -o a
 - **没有可闻性结论**：全部指标都是偏离量，判可闻性须另做 ABX/MOS。
 - **分组统计与全频段谱指标已补齐**：见 `stratify.py`（`L1–L5` 音域/声部分层 + 配对检验）与 `--only mrstft`（覆盖 `0–22.05 kHz` 含 `16–22 kHz` 盲区，全带参考峰值固定地板）。真 AHR 探针见 `singeval/eval_ahr_probe.py`。
 
-### 三个已写出但未纳入的脚本
+### 归档于 `legacy/` 的实验脚本与旧包装
 
-`eval_alias.py`（高频带混叠代理，非 AHR）、`eval_smooth.py`（频谱过平滑）、
-`eval_timbre.py`（LTAS 音色代理，**不是 SPK-SIM**）。未纳入的原因：
+`legacy/eval_alias.py`（高频带混叠代理，非 AHR，已被 `eval_ahr_probe.py` 替代）、
+`legacy/eval_smooth.py`（频谱过平滑）、`legacy/eval_timbre.py`（LTAS 音色代理，**不是 SPK-SIM**），
+以及原 `hfdiag-validation` 独立包装（`legacy/hfdiag_standalone/`）。未纳入主力包的原因：
 前两者与 `hfcurve` 高带档位重叠或在示例上无信号（过平滑 −0.09 dB、
-LTAS 相关 0.9983），第三个本就不能替代歌手相似度。文件保留、仍可直接
-`python singeval/eval_smooth.py ...` 运行，但不在 `run_eval --only` 列表里。
+LTAS 相关 0.9983），第三个本就不能替代歌手相似度。文件全部保留在 `legacy/` 中，仍可直接
+`python legacy/eval_smooth.py ...` 运行，但不再占用 `singeval/` 与 `validation/` 目录。
 
 ## 版本记录
 

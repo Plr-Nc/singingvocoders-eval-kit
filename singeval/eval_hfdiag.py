@@ -479,6 +479,32 @@ ADVANCED = """高级参数（一般不需要动）
 """
 
 
+def summarize_rows(rows, a):
+    """由逐文件明细 rows 构造与 *_summary.csv 完全一致的汇总字典。"""
+    col = lambda k: [r[k] for r in rows if np.isfinite(r[k])]
+    if not col("delta_harm_db"):
+        die("全部文件都无有效帧。检查：是否静音/纯噪声/过短？"
+            "是否需要扩大 --band-lo/--band-hi？源文件采样率是否正常？")
+    med = lambda k: round(float(np.median(col(k))), 4)
+    summary = {
+        "metric": "delta_harm_dB", "n": len(col("delta_harm_db")),
+        "delta_harm_median": med("delta_harm_db"),
+        "delta_harm_adj_median": med("delta_harm_adj"),
+        "delta_gap_median": med("delta_gap_db"),
+        "delta_hrr_median": med("delta_hrr_db"),
+        "hf_p25_median": med("hf_p25_db"),
+        "level_db_median": med("level_db"),
+        "mask_coverage_median": med("mask_coverage"),
+        "outlier_frames_pct_median": med("outlier_frames_pct"),
+        "frames_pct_median": med("frames_pct"),
+        "mask_coverage_range": (f'{min(col("mask_coverage")):.2f}-{max(col("mask_coverage")):.2f}'
+                                if col("mask_coverage") else "nan"),
+        "params": params_str(a),
+        "note": "报 *_db 中位数；正=生成比参考大；偏离≠质量",
+    }
+    return summary, med, col
+
+
 def main():
     ap = argparse.ArgumentParser(description="HFDiag：高频伪影量化与诊断",
                                  epilog="高级参数见 --show-advanced。")
@@ -526,31 +552,11 @@ def main():
     if not rows:
         die("没有文件计算成功")
 
-    col = lambda k: [r[k] for r in rows if np.isfinite(r[k])]
-    if not col("delta_harm_db"):
-        die("全部文件都无有效帧。检查：是否静音/纯噪声/过短？"
-            "是否需要扩大 --band-lo/--band-hi？源文件采样率是否正常？")
+    summary, med, col = summarize_rows(rows, a)
 
     out = Path(a.out) if a.out else Path("hfdiag.csv")
     write_csv(out, rows, FIELDS)
     sp = out.with_name(out.stem + "_summary.csv")
-    med = lambda k: round(float(np.median(col(k))), 4)
-    summary = {
-        "metric": "delta_harm_dB", "n": len(col("delta_harm_db")),
-        "delta_harm_median": med("delta_harm_db"),
-        "delta_harm_adj_median": med("delta_harm_adj"),
-        "delta_gap_median": med("delta_gap_db"),
-        "delta_hrr_median": med("delta_hrr_db"),
-        "hf_p25_median": med("hf_p25_db"),
-        "level_db_median": med("level_db"),
-        "mask_coverage_median": med("mask_coverage"),
-        "outlier_frames_pct_median": med("outlier_frames_pct"),
-        "frames_pct_median": med("frames_pct"),
-        "mask_coverage_range": (f'{min(col("mask_coverage")):.2f}-{max(col("mask_coverage")):.2f}'
-                                if col("mask_coverage") else "nan"),
-        "params": params_str(a),
-        "note": "报 *_db 中位数；正=生成比参考大；偏离≠质量",
-    }
     # 用 common 的写 CSV 逻辑，但吞掉它的终端打印（不复制实现）
     with redirect_stdout(StringIO()):
         write_summary(sp, "delta_harm_dB", col("delta_harm_db"), extra=summary)

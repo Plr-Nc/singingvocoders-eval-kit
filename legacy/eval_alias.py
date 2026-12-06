@@ -27,8 +27,8 @@ HFDiag 默认只看 3–5 kHz。上采样声码器的混叠会散落在整个上
 
 用法
 ----
-    python singeval/eval_alias.py --ref 参考目录 --deg 待测目录 -o alias.csv
-    python singeval/eval_alias.py --ref X --deg X -o self.csv    # 自检应全 0
+    python legacy/eval_alias.py --ref 参考目录 --deg 待测目录 -o alias.csv
+    python legacy/eval_alias.py --ref X --deg X -o self.csv    # 自检应全 0
 """
 from __future__ import annotations
 
@@ -40,12 +40,11 @@ from pathlib import Path
 
 import numpy as np
 
-try:
-    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
-    from .hf_common import add_args, frame_deltas_from_stft, hann, load_pair, params_str, stft_mag
-except ImportError:
-    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
-    from hf_common import add_args, frame_deltas_from_stft, hann, load_pair, params_str, stft_mag
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from singeval.common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary  # noqa: E402
+from singeval.hf_common import add_args, frame_deltas_from_stft, hann, load_pair, params_str, stft_mag  # noqa: E402
 
 fix_stdio()
 

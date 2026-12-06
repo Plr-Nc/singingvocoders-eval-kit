@@ -35,8 +35,8 @@ HFDiag 测不到这个维度。本脚本测两件事，都是"待测相对参考
 
 用法
 ----
-    python singeval/eval_smooth.py --ref 参考目录 --deg 待测目录 -o smooth.csv
-    python singeval/eval_smooth.py --ref X --deg X -o self.csv   # 应全 0
+    python legacy/eval_smooth.py --ref 参考目录 --deg 待测目录 -o smooth.csv
+    python legacy/eval_smooth.py --ref X --deg X -o self.csv   # 应全 0
 """
 from __future__ import annotations
 
@@ -48,14 +48,12 @@ from pathlib import Path
 
 import numpy as np
 
-try:
-    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
-    from .eval_hfdiag import stft_mag
-    from .hf_common import add_args, hann, load_pair, params_str
-except ImportError:
-    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
-    from eval_hfdiag import stft_mag
-    from hf_common import add_args, hann, load_pair, params_str
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from singeval.common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary  # noqa: E402
+from singeval.eval_hfdiag import stft_mag  # noqa: E402
+from singeval.hf_common import add_args, hann, load_pair, params_str  # noqa: E402
 
 fix_stdio()
 

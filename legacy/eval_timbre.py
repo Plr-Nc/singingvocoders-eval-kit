@@ -30,8 +30,8 @@
 
 用法
 ----
-    python singeval/eval_timbre.py --ref 参考目录 --deg 待测目录 -o timbre.csv
-    python singeval/eval_timbre.py --ref X --deg X -o self.csv   # dist=0, corr=1
+    python legacy/eval_timbre.py --ref 参考目录 --deg 待测目录 -o timbre.csv
+    python legacy/eval_timbre.py --ref X --deg X -o self.csv   # dist=0, corr=1
 """
 from __future__ import annotations
 
@@ -43,14 +43,12 @@ from pathlib import Path
 
 import numpy as np
 
-try:
-    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
-    from .eval_hfdiag import stft_mag
-    from .hf_common import add_args, hann, load_pair, params_str
-except ImportError:
-    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
-    from eval_hfdiag import stft_mag
-    from hf_common import add_args, hann, load_pair, params_str
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from singeval.common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary  # noqa: E402
+from singeval.eval_hfdiag import stft_mag  # noqa: E402
+from singeval.hf_common import add_args, hann, load_pair, params_str  # noqa: E402
 
 fix_stdio()
 

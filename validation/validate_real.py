@@ -28,8 +28,8 @@ import soundfile as sf
 from scipy.signal import find_peaks, stft, istft
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from hfdiag import hfdiag_one  # noqa: E402
+sys.path.insert(0, str(HERE.parent))
+from singeval.eval_hfdiag import hfdiag_one  # noqa: E402
 
 FS, NFFT, HOP = 44100, 4096, 256
 BAND = (3000.0, 5000.0)

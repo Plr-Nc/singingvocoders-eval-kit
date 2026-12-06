@@ -26,9 +26,13 @@ import numpy as np
 import soundfile as sf
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from analyze import summarize  # noqa: E402
-from hfdiag import FIELDS, NON_NUMERIC_FIELDS, hfdiag_one  # noqa: E402
+sys.path.insert(0, str(HERE.parent))
+from singeval.eval_hfdiag import (  # noqa: E402
+    FIELDS,
+    NON_NUMERIC_FIELDS,
+    hfdiag_one,
+    summarize_rows as summarize,
+)
 
 FS = 44100
 T = np.arange(int(3 * FS)) / FS

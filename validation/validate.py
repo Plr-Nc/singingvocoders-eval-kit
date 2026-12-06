@@ -23,8 +23,8 @@ for _s in (sys.stdout, sys.stderr):
 import numpy as np
 import soundfile as sf
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hfdiag import hfdiag_one  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from singeval.eval_hfdiag import hfdiag_one  # noqa: E402
 
 FS, DUR, TOL = 44100, 3.0, 0.10
 T = np.arange(int(DUR * FS)) / FS
