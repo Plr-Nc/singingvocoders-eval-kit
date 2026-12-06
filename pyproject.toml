@@ -32,6 +32,8 @@ all = ["pyworld>=0.3.4", "pesq>=0.0.4"]
 
 [project.scripts]
 singeval = "singeval.run_eval:main"
+singeval-stratify = "singeval.stratify:main"
+singeval-ahr = "singeval.eval_ahr_probe:main"
 
 [tool.setuptools]
 # 只装 singeval 这个包：不在 site-packages 顶层落 common / eval_* 这类通用名模块

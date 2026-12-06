@@ -41,17 +41,13 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from .common import Progress, die, ok, pair_files, warn, write_csv, write_summary
-    from .hf_common import add_args, frame_deltas, load_pair
+    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
+    from .hf_common import add_args, frame_deltas_from_stft, hann, load_pair, params_str, stft_mag
 except ImportError:
-    from common import Progress, die, ok, pair_files, warn, write_csv, write_summary
-    from hf_common import add_args, frame_deltas, load_pair
+    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
+    from hf_common import add_args, frame_deltas_from_stft, hann, load_pair, params_str, stft_mag
 
-for _s in (sys.stdout, sys.stderr):
-    try:
-        _s.reconfigure(errors="replace")
-    except Exception:  # noqa: BLE001
-        pass
+fix_stdio()
 
 FIELDS = ["file", "alias_gap_db", "alias_harm_db", "alias_hrr_db", "alias_contrast_db",
           "hi_frames_used", "lo_frames_used", "hi_band", "lag_ms", "lag_status", "params"]
@@ -65,8 +61,11 @@ def _med(v):
 
 def alias_one(ref_path, deg_path, a):
     ref, deg, lag = load_pair(ref_path, deg_path, a)
-    dh_hi, dg_hi, _, _ = frame_deltas(ref, deg, a, a.hi_lo, a.hi_hi)
-    dh_lo, dg_lo, _, _ = frame_deltas(ref, deg, a, a.band_lo, a.band_hi)
+    win = hann(a.n_fft)
+    mr = stft_mag(ref, a.n_fft, a.hop, win)
+    md = stft_mag(deg, a.n_fft, a.hop, win)
+    dh_hi, dg_hi, _, _ = frame_deltas_from_stft(mr, md, a, a.hi_lo, a.hi_hi)
+    dh_lo, dg_lo, _, _ = frame_deltas_from_stft(mr, md, a, a.band_lo, a.band_hi)
     nu_hi = int(np.sum(np.isfinite(dh_hi) & np.isfinite(dg_hi)))
     nu_lo = int(np.sum(np.isfinite(dh_lo) & np.isfinite(dg_lo)))
     gap_hi, harm_hi = _med(dg_hi), _med(dh_hi)
@@ -81,9 +80,8 @@ def alias_one(ref_path, deg_path, a):
                 hi_frames_used=nu_hi, lo_frames_used=nu_lo,
                 hi_band=f"{a.hi_lo:g}-{a.hi_hi:g}Hz",
                 lag_ms=lag["lag_ms"], lag_status=lag["lag_status"],
-                params=(f"lo={a.band_lo:g}-{a.band_hi:g}Hz hi={a.hi_lo:g}-{a.hi_hi:g}Hz "
-                        f"nfft={a.n_fft} hop={a.hop} alpha={a.alpha} "
-                        f"maxdur={a.max_dur:g} align={a.align}"))
+                params=params_str(a, lo=f"{a.band_lo:g}-{a.band_hi:g}Hz",
+                                  hi=f"{a.hi_lo:g}-{a.hi_hi:g}Hz", alpha=a.alpha))
 
 
 def main():

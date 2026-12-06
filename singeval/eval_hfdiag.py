@@ -25,9 +25,9 @@
 
 用法
 ----
-    python tools/eval/eval_hfdiag.py --ref 参考目录 --deg 待测目录 -o out.csv
-    python tools/eval/eval_hfdiag.py --ref X --deg X -o self.csv   # 自检，应全 0.000
-    python tools/eval/eval_hfdiag.py --show-advanced               # 看全部参数
+    python singeval/eval_hfdiag.py --ref 参考目录 --deg 待测目录 -o out.csv
+    python singeval/eval_hfdiag.py --ref X --deg X -o self.csv   # 自检，应全 0.000
+    python singeval/eval_hfdiag.py --show-advanced               # 看全部参数
 
 依赖 numpy / scipy / soundfile + 同目录 common.py（与另外三个脚本一致）。
 """
@@ -151,6 +151,8 @@ def _gcc_phat(a, b, sr, max_lag_s):
     D = np.fft.rfft(b[:n], nfft)
     cc = D * np.conj(F)
     mag = np.abs(cc)
+    if not np.any(mag > 1e-12):
+        return 0, 0.0
     # 相位变换：幅度归一化，峰值只由相位一致性决定，对音色/增益不敏感
     cc = np.divide(cc, mag, out=np.zeros_like(cc), where=mag > 1e-12)
     corr = np.fft.irfft(cc, nfft)
@@ -505,8 +507,10 @@ def main():
 
     defaults = dict(sr=44100, n_fft=4096, hop=256, band_lo=3000., band_hi=5000.,
                     alpha=.35, peak_db=10., min_dist=8, frame_pct=40.,
-                    win=.15, step=.075, pct=25., max_dur=3.)
-    changed = [f"{k}={getattr(a,k):g}" for k, v in defaults.items() if getattr(a, k) != v]
+                    win=.15, step=.075, pct=25., max_dur=3.,
+                    window_mode="head", align="auto", max_lag_ms=200.)
+    changed = [f"{k}={getattr(a, k):g}" if not isinstance(getattr(a, k), str) else f"{k}={getattr(a, k)}"
+               for k, v in defaults.items() if getattr(a, k) != v]
     info(f"频段 {a.band_lo:g}-{a.band_hi:g} Hz"
          + (f"（非默认: {', '.join(changed)}）" if changed else ""))
 

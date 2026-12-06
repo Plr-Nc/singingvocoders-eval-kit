@@ -22,6 +22,18 @@ from scipy.signal import resample_poly
 # "前置检查说 N 对、实际只评测 M 对"（N>M）而违背"不静默丢数据"的承诺
 AUDIO_EXTS = (".wav", ".flac", ".mp3", ".ogg")
 
+
+def fix_stdio() -> None:
+    """避免 Windows GBK 终端打印 Unicode 符号（✓/Δ/−/▶）时直接崩溃。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+fix_stdio()
+
 # --------------------------------------------------------------------------- #
 # 输出
 # --------------------------------------------------------------------------- #

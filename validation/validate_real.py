@@ -17,6 +17,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors='replace')
+    except Exception:  # noqa: BLE001
+        pass
+
 import numpy as np
 import soundfile as sf
 from scipy.signal import find_peaks, stft, istft
@@ -42,12 +48,13 @@ R, D = TMP / 'r.wav', TMP / 'd.wav'
 
 def find_ref():
     for base in (Path.cwd(), HERE, *HERE.parents):
-        c = base / 'valid_wav' / 'ref'
-        if c.is_dir():
-            return c
+        for sub in ('valid_wav/ref', 'examples/ref'):
+            c = base / sub
+            if c.is_dir() and list(c.glob('*.wav')):
+                return c
     for base in (Path.cwd(), *Path.cwd().parents):
         c = base / 'code' / 'SingingVocoders-hifigan' / 'valid_wav' / 'ref'
-        if c.is_dir():
+        if c.is_dir() and list(c.glob('*.wav')):
             return c
     return None
 

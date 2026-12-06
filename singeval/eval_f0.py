@@ -45,19 +45,16 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from .common import Progress, die, ok, pair_files, warn, write_csv, write_summary
-    from .hf_common import add_args, load_pair
+    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
+    from .hf_common import add_args, load_pair, params_str
 except ImportError:
-    from common import Progress, die, ok, pair_files, warn, write_csv, write_summary
-    from hf_common import add_args, load_pair
+    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
+    from hf_common import add_args, load_pair, params_str
 
-for _s in (sys.stdout, sys.stderr):
-    try:
-        _s.reconfigure(errors="replace")
-    except Exception:  # noqa: BLE001
-        pass
+fix_stdio()
 
-FIELDS = ["file", "backend", "f0_rmse_cent", "f0_corr", "f0_bias_cent",
+FIELDS = ["file", "backend", "ref_f0_median_hz", "deg_f0_median_hz",
+          "f0_rmse_cent", "f0_corr", "f0_bias_cent",
           "vuv_error_pct", "f0_gross_error_pct", "f0_rmse_over_100cent",
           "common_voiced_frames", "total_frames",
           "lag_ms", "lag_status", "params"]
@@ -74,24 +71,31 @@ except Exception:  # noqa: BLE001
     _HAVE_PW = False
 
 
-def _extract(x, sr, method):
+def _extract(x, sr, method, f0_min=65.0, f0_max=1100.0):
     x = np.ascontiguousarray(x, dtype=np.float64)
     if method == "dio":
-        f0, t = _pw.dio(x, sr, frame_period=FRAME_PERIOD_MS)
+        f0, t = _pw.dio(x, sr, f0_floor=f0_min, f0_ceil=f0_max, frame_period=FRAME_PERIOD_MS)
         return _pw.stonemask(x, f0, t, sr)
-    f0, t = _pw.harvest(x, sr, frame_period=FRAME_PERIOD_MS)
-    return _pw.stonemask(x, f0, t, sr)
+    # 与 SingingVocoders/utils/wav2F0.py 一致：harvest 直接用歌声 f0 范围，不叠 stonemask
+    f0, _ = _pw.harvest(x, sr, f0_floor=f0_min, f0_ceil=f0_max, frame_period=FRAME_PERIOD_MS)
+    return f0
 
 
-def _unavailable_row(name, a, lag):
-    return dict(file=name, backend="unavailable", f0_rmse_cent=float("nan"),
+def _f0_params(a):
+    return params_str(a, method=a.f0_method, f0=f"{a.f0_min:g}-{a.f0_max:g}Hz",
+                      frame=f"{FRAME_PERIOD_MS:g}ms", gross=f"{GROSS_ERR_CENT:g}cent")
+
+
+def _unavailable_row(name, a, lag, backend="unavailable", ncv=0, n=0):
+    return dict(file=name, backend=backend,
+                ref_f0_median_hz=float("nan"), deg_f0_median_hz=float("nan"),
+                f0_rmse_cent=float("nan"),
                 f0_corr=float("nan"), f0_bias_cent=float("nan"),
                 vuv_error_pct=float("nan"), f0_gross_error_pct=float("nan"),
                 f0_rmse_over_100cent=float("nan"),
-                common_voiced_frames=0, total_frames=0,
+                common_voiced_frames=ncv, total_frames=n,
                 lag_ms=lag["lag_ms"], lag_status=lag["lag_status"],
-                params=f"method={a.f0_method} frame={FRAME_PERIOD_MS:g}ms "
-                       f"gross={GROSS_ERR_CENT:g}cent align={a.align}")
+                params=_f0_params(a))
 
 
 def f0_one(ref_path, deg_path, a):
@@ -99,17 +103,19 @@ def f0_one(ref_path, deg_path, a):
     name = Path(deg_path).name
     if not _HAVE_PW:
         return _unavailable_row(name, a, lag)
-    fr = _extract(ref, a.sr, a.f0_method)
-    fd = _extract(deg, a.sr, a.f0_method)
+    fr = _extract(ref, a.sr, a.f0_method, a.f0_min, a.f0_max)
+    fd = _extract(deg, a.sr, a.f0_method, a.f0_min, a.f0_max)
     n = min(fr.size, fd.size)
     if n < 10:
-        raise RuntimeError(f"音频太短（{n} 帧）")
+        warn(f"{name}: 音频太短（{n} 帧），f0 记为 NaN")
+        return _unavailable_row(name, a, lag, backend=f"pyworld-{a.f0_method}", ncv=0, n=int(n))
     fr, fd = fr[:n], fd[:n]
     vr, vd = fr > 0, fd > 0
     common = vr & vd
     ncv = int(common.sum())
     if ncv < 10:
-        raise RuntimeError(f"共同有声帧不足（{ncv}）")
+        warn(f"{name}: 共同有声帧不足（{ncv}），f0 记为 NaN")
+        return _unavailable_row(name, a, lag, backend=f"pyworld-{a.f0_method}", ncv=ncv, n=int(n))
     cents = 1200.0 * np.log2(fd[common] / fr[common])
     rmse = float(np.sqrt(np.mean(cents ** 2)))
     lr, ld = np.log(fr[common]), np.log(fd[common])
@@ -118,6 +124,8 @@ def f0_one(ref_path, deg_path, a):
     else:
         corr = float("nan")
     return dict(file=name, backend=f"pyworld-{a.f0_method}",
+                ref_f0_median_hz=round(float(np.median(fr[common])), 2),
+                deg_f0_median_hz=round(float(np.median(fd[common])), 2),
                 f0_rmse_cent=round(rmse, 4), f0_corr=round(corr, 4),
                 f0_bias_cent=round(float(np.median(cents)), 4),
                 vuv_error_pct=round(float(np.mean(vr != vd) * 100), 4),
@@ -125,8 +133,7 @@ def f0_one(ref_path, deg_path, a):
                 f0_rmse_over_100cent=int(rmse > GROSS_ERR_CENT),
                 common_voiced_frames=ncv, total_frames=int(n),
                 lag_ms=lag["lag_ms"], lag_status=lag["lag_status"],
-                params=f"method={a.f0_method} frame={FRAME_PERIOD_MS:g}ms "
-                       f"gross={GROSS_ERR_CENT:g}cent align={a.align}")
+                params=_f0_params(a))
 
 
 def main():
@@ -136,6 +143,8 @@ def main():
     ap.add_argument("-o", "--out", help="明细 CSV 路径")
     ap.add_argument("--f0-method", choices=["harvest", "dio"], default="harvest",
                     help="harvest=准（默认）；dio=快但略糙")
+    ap.add_argument("--f0-min", type=float, default=65.0, help="基频下限 Hz（默认 65，对齐 PC-NSF）")
+    ap.add_argument("--f0-max", type=float, default=1100.0, help="基频上限 Hz（默认 1100，对齐 PC-NSF）")
     add_args(ap, max_dur=False)
     # harvest 在长音频上很慢（全文件 5 分钟可能几分钟），--max-dur 可封顶
     ap.add_argument("--max-dur", type=float, default=0.0,
@@ -156,16 +165,22 @@ def main():
 
     out = Path(a.out) if a.out else Path("f0.csv")
     write_csv(out, rows, FIELDS)
-    usable = [r for r in rows if r["backend"] != "unavailable"]
+    usable = [r for r in rows if r["backend"] != "unavailable" and np.isfinite(r["f0_rmse_cent"])]
+    med = lambda k: round(float(np.nanmedian([r[k] for r in usable])), 4) if usable else float("nan")
     with redirect_stdout(StringIO()):
         write_summary(out.with_name(out.stem + "_summary.csv"),
                       "f0_rmse_cent", [r["f0_rmse_cent"] for r in usable],
                       extra={"metric": "f0_rmse_cent", "n": len(usable),
+                             "f0_rmse_median": med("f0_rmse_cent"),
+                             "f0_bias_median": med("f0_bias_cent"),
+                             "f0_corr_median": med("f0_corr"),
+                             "vuv_error_median": med("vuv_error_pct"),
+                             "f0_gross_error_median": med("f0_gross_error_pct"),
                              "backend": rows[0]["backend"], "params": rows[0]["params"],
                              "note": "只在共同有声帧上算；f0_corr 检测不出恒定偏移，"
                                      "必须与 f0_bias_cent 一起看"})
 
-    if not usable:
+    if not any(r["backend"] != "unavailable" for r in rows):
         print(f"\n{'='*56}")
         print("  pyworld 未安装 → F0 指标全部标 backend=unavailable")
         print("  Python <= 3.13: pip install -e \".[mcd]\"   （pyworld 与 MCD 共用）")
@@ -173,6 +188,8 @@ def main():
         print(f"{'='*56}")
         ok(f"处理完成：{len(rows)}/{len(pairs)}（全部降级）")
         return 0
+    if not usable:
+        die("全部文件都无足够共同有声帧")
 
     rmse = float(np.median([r["f0_rmse_cent"] for r in usable]))
     bias = float(np.median([r["f0_bias_cent"] for r in usable]))

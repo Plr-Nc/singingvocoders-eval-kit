@@ -16,6 +16,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors='replace')
+    except Exception:  # noqa: BLE001
+        pass
+
 import numpy as np
 import soundfile as sf
 

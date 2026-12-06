@@ -49,19 +49,15 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from .common import Progress, die, ok, pair_files, warn, write_csv, write_summary
+    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
     from .eval_hfdiag import stft_mag
-    from .hf_common import add_args, hann, load_pair
+    from .hf_common import add_args, hann, load_pair, params_str
 except ImportError:
-    from common import Progress, die, ok, pair_files, warn, write_csv, write_summary
+    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
     from eval_hfdiag import stft_mag
-    from hf_common import add_args, hann, load_pair
+    from hf_common import add_args, hann, load_pair, params_str
 
-for _s in (sys.stdout, sys.stderr):
-    try:
-        _s.reconfigure(errors="replace")
-    except Exception:  # noqa: BLE001
-        pass
+fix_stdio()
 
 FIELDS = ["file", "var_ratio_db", "mod_ratio_db", "var_ref_db", "var_deg_db",
           "mod_ref_db", "mod_deg_db", "frames_used", "n_bands",
@@ -75,7 +71,7 @@ def band_edges(lo, hi, n):
 
 
 def band_db(x, a):
-    """(bands, frames) 各带对数能量 dB。"""
+    """(bands, frames) 各带对数能量 dB，及全带帧总能量。"""
     mag = stft_mag(x, a.n_fft, a.hop, hann(a.n_fft))
     freqs = np.fft.rfftfreq(a.n_fft, 1.0 / a.sr)
     edges = band_edges(a.band_lo, a.band_hi, a.n_bands)
@@ -87,31 +83,39 @@ def band_db(x, a):
             out.append(np.full(mag.shape[1], np.nan))
             continue
         out.append(10 * np.log10(np.sum(mag[i0:i1] ** 2, axis=0) + 1e-20))
-    return np.asarray(out)
+    return np.asarray(out), np.sum(mag ** 2, axis=0)
 
 
 def _ratio(db_r, db_d):
     """逐带求 var / 调制深度之比（dB），返回中位。"""
-    ok = np.isfinite(db_r).all(axis=1) & np.isfinite(db_d).all(axis=1)
-    if ok.sum() < 3:
+    ok_b = np.isfinite(db_r).all(axis=1) & np.isfinite(db_d).all(axis=1)
+    if ok_b.sum() < 3 or db_r.shape[1] < 2:
         return float("nan"), float("nan"), float("nan")
-    vr = np.var(db_r[ok], axis=1)
-    vd = np.var(db_d[ok], axis=1)
-    mr = np.std(np.diff(db_r[ok], axis=1), axis=1)
-    md = np.std(np.diff(db_d[ok], axis=1), axis=1)
+    vr = np.var(db_r[ok_b], axis=1)
+    vd = np.var(db_d[ok_b], axis=1)
+    mr = np.std(np.diff(db_r[ok_b], axis=1), axis=1)
+    md = np.std(np.diff(db_d[ok_b], axis=1), axis=1)
+    # vr/vd 是方差(dB^2 -> 10*log10)，而 mr/md 是标准差(dB -> 20*log10 才同量纲)
     return (float(np.median(10 * np.log10((vd + 1e-12) / (vr + 1e-12)))),
-            float(np.median(10 * np.log10((md + 1e-12) / (mr + 1e-12)))),
+            float(np.median(20 * np.log10((md + 1e-12) / (mr + 1e-12)))),
             float(np.median(vr)), float(np.median(vd)),
             float(np.median(mr)), float(np.median(md)))
 
 
 def smooth_one(ref_path, deg_path, a):
     ref, deg, lag = load_pair(ref_path, deg_path, a, truncate=True)
-    br, bd = band_db(ref, a), band_db(deg, a)
+    br, er = band_db(ref, a)
+    bd, _ = band_db(deg, a)
     nf = min(br.shape[1], bd.shape[1])
-    br, bd = br[:, :nf], bd[:, :nf]
-    if nf < 20:
-        raise RuntimeError(f"音频太短（{nf} 帧）")
+    br, bd, er = br[:, :nf], bd[:, :nf], er[:nf]
+    # 过滤静音帧（<-40 dB 相对峰值），防止静音-发声 100+ dB 跳变淹没有声段平滑细节
+    peak = float(np.max(er)) if er.size else 0.0
+    if peak > 0:
+        active = er >= peak * 1e-4
+        br, bd = br[:, active], bd[:, active]
+    n_active = br.shape[1]
+    if n_active < 20:
+        raise RuntimeError(f"有效有声帧不足（{n_active} 帧）")
     res = _ratio(br, bd)
     if len(res) == 3:
         raise RuntimeError("有效频带不足")
@@ -120,10 +124,9 @@ def smooth_one(ref_path, deg_path, a):
                 var_ratio_db=round(var_ratio, 4), mod_ratio_db=round(mod_ratio, 4),
                 var_ref_db=round(vr, 4), var_deg_db=round(vd, 4),
                 mod_ref_db=round(mr, 4), mod_deg_db=round(md, 4),
-                frames_used=int(nf), n_bands=int(a.n_bands),
+                frames_used=int(n_active), n_bands=int(a.n_bands),
                 lag_ms=lag["lag_ms"], lag_status=lag["lag_status"],
-                params=(f"{a.band_lo:g}-{a.band_hi:g}Hz bands={a.n_bands} "
-                        f"nfft={a.n_fft} hop={a.hop} align={a.align}"))
+                params=params_str(a, band=f"{a.band_lo:g}-{a.band_hi:g}Hz", bands=a.n_bands))
 
 
 def main():

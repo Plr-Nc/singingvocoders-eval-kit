@@ -19,8 +19,8 @@
 
 用法
 ----
-    python tools/eval/eval_pesq.py --ref 参考目录 --deg 待测目录 -o out.csv
-    python tools/eval/eval_pesq.py --ref A --deg B --mode nb --sr 8000
+    python singeval/eval_pesq.py --ref 参考目录 --deg 待测目录 -o out.csv
+    python singeval/eval_pesq.py --ref A --deg B --mode nb --sr 8000
 """
 from __future__ import annotations
 

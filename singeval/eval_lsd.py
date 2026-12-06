@@ -13,9 +13,9 @@
 
 用法
 ----
-    python tools/eval/eval_lsd.py --ref 参考目录 --deg 待测目录 -o out.csv
-    python tools/eval/eval_lsd.py --ref A --deg B --fmax 16000 --limit 20
-    python tools/eval/eval_lsd.py --ref A --deg B --hop 256 --n-fft 1024
+    python singeval/eval_lsd.py --ref 参考目录 --deg 待测目录 -o out.csv
+    python singeval/eval_lsd.py --ref A --deg B --fmax 16000 --limit 20
+    python singeval/eval_lsd.py --ref A --deg B --hop 256 --n-fft 1024
 
 只依赖 numpy / scipy / soundfile。
 """
@@ -52,17 +52,18 @@ except ImportError:  # 直接以脚本运行（python singeval/eval_lsd.py）
 
 
 def stft_mag(x: np.ndarray, n_fft: int, hop: int, win: np.ndarray, block: int = 512) -> np.ndarray:
-    """返回幅度谱 (bins, frames)。分块做 FFT，长音频也不会爆内存。"""
+    """返回幅度谱 (bins, frames)。预分配分块做 FFT，长音频不翻倍占内存。"""
     if x.size < n_fft:
         x = np.pad(x, (0, n_fft - x.size))
     pad = n_fft // 2
     xp = np.pad(x, (pad, pad), mode="constant")
     frames = np.lib.stride_tricks.sliding_window_view(xp, n_fft)[::hop]
-    out = []
+    nb = n_fft // 2 + 1
+    out = np.empty((nb, frames.shape[0]), dtype=np.float64)
     for i in range(0, frames.shape[0], block):
-        seg = frames[i : i + block] * win
-        out.append(np.abs(np.fft.rfft(seg, axis=1)))
-    return np.concatenate(out, axis=0).T  # (bins, frames)
+        z = np.abs(np.fft.rfft(frames[i : i + block] * win, axis=1))
+        out[:, i : i + z.shape[0]] = z.T
+    return out
 
 
 def lsd_one(
@@ -74,6 +75,7 @@ def lsd_one(
     fmax: float | None,
     silence_db: float,
     rel_floor_db: float | None,
+    floor_ref: str = "band",
 ) -> dict:
     ref, sr = load_audio(ref_path)          # 保持原始采样率，不重采样
     deg, sr2 = load_audio(deg_path)
@@ -91,15 +93,18 @@ def lsd_one(
     n_frames = min(m1.shape[1], m2.shape[1])
     m1, m2 = m1[:, :n_frames], m2[:, :n_frames]
 
+    full_peak = m1.max(axis=0)
+    full_energy = np.sum(m1**2, axis=0)
+
     if fmax is not None:
         freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
         keep = freqs <= fmax
         m1, m2 = m1[keep], m2[keep]
 
-    # dB 下限：默认取"该帧参考峰值 -80 dB"，避免被砍掉的频段（幅度≈0）
-    # 贡献 (20log10(1e-8) 级别的极小值) 而把 LSD 撑到几十 dB
+    # dB 下限：默认取"当前频段内该帧参考峰值 -60 dB"（与原基线一致）；
+    # 传入 --floor-ref full 时固定使用全带峰值，避免高频子带因带内峰值过低发生符号反转。
     if rel_floor_db is not None:
-        frame_peak = m1.max(axis=0)                     # (frames,)
+        frame_peak = full_peak if floor_ref == "full" else m1.max(axis=0)
         floor = np.maximum(eps, frame_peak * (10.0 ** (rel_floor_db / 20.0)))
         floor = floor[None, :]                          # 广播到 (bins, frames)
     else:
@@ -110,7 +115,7 @@ def lsd_one(
     per_frame = np.sqrt(np.mean((l1 - l2) ** 2, axis=0))   # (frames,) 单位 dB
 
     # 只保留参考端"有声"的帧
-    energy = np.sum(m1**2, axis=0)
+    energy = full_energy if floor_ref == "full" else np.sum(m1**2, axis=0)
     peak = energy.max() if energy.size else 0.0
     if peak > 0:
         thr = peak * (10.0 ** (silence_db / 10.0))
@@ -150,13 +155,20 @@ def main() -> None:
         "实测: -80/ -60/ -40 会让同一段劣化音频的 LSD 变成 7.1/1.6/0.5 dB，"
         "所以同一批实验必须用同一值",
     )
+    ap.add_argument(
+        "--floor-ref",
+        choices=["band", "full"],
+        default="band",
+        help="rel-floor-db 的参考峰值口径：band=截断后带内峰值（默认，与基线一致）；"
+        "full=全带峰值（--fmax 分带时防地板过低导致符号反转）",
+    )
     ap.add_argument("--limit", type=int, default=None, help="只处理前 N 对（冒烟测试用）")
     args = ap.parse_args()
 
     pairs = pair_files(args.ref, args.deg, limit=args.limit)
     info(
         f"参数: n_fft={args.n_fft} hop={args.hop} fmax={args.fmax} "
-        f"silence_db={args.silence_db} rel_floor_db={args.rel_floor_db}"
+        f"silence_db={args.silence_db} rel_floor_db={args.rel_floor_db} floor_ref={args.floor_ref}"
     )
 
     rows: list[dict] = []
@@ -166,7 +178,7 @@ def main() -> None:
             try:
                 r = lsd_one(
                     ref, deg, args.n_fft, args.hop, args.eps,
-                    args.fmax, args.silence_db, args.rel_floor_db,
+                    args.fmax, args.silence_db, args.rel_floor_db, args.floor_ref,
                 )
                 rows.append(r)
                 if np.isfinite(r["lsd_db"]):
@@ -196,6 +208,7 @@ def main() -> None:
             "fmax": args.fmax,
             "silence_db": args.silence_db,
             "rel_floor_db": args.rel_floor_db,
+            "floor_ref": args.floor_ref,
             "note": "越小越好；完全相同音频应为 0；数值对 rel_floor_db 很敏感",
         },
     )

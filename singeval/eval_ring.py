@@ -55,17 +55,13 @@ import numpy as np
 from scipy.signal import find_peaks
 
 try:
-    from .common import Progress, die, ok, pair_files, warn, write_csv, write_summary
-    from .hf_common import add_args, load_pair, stft_mag, hann
+    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
+    from .hf_common import add_args, hann, load_pair, params_str, stft_mag
 except ImportError:
-    from common import Progress, die, ok, pair_files, warn, write_csv, write_summary
-    from hf_common import add_args, load_pair, stft_mag, hann
+    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
+    from hf_common import add_args, hann, load_pair, params_str, stft_mag
 
-for _s in (sys.stdout, sys.stderr):
-    try:
-        _s.reconfigure(errors="replace")
-    except Exception:  # noqa: BLE001
-        pass
+fix_stdio()
 
 FIELDS = ["file", "ring_found", "ring_freq_hz", "ring_excess_db", "ring_stability",
           "ring_width_bin", "ring_ref_excess_db", "ring_deg_excess_db",
@@ -74,10 +70,10 @@ NON_NUMERIC_FIELDS = ("file", "lag_status", "params")
 
 
 def ltas(x, n_fft, hop, sr):
-    """长时平均功率谱（线性），返回 (freqs, power)。"""
+    """长时平均功率谱（线性），返回 (freqs, power, mag)。"""
     win = hann(n_fft)
     mag = stft_mag(x, n_fft, hop, win)
-    return np.fft.rfftfreq(n_fft, 1.0 / sr), np.mean(mag ** 2, axis=1)
+    return np.fft.rfftfreq(n_fft, 1.0 / sr), np.mean(mag ** 2, axis=1), mag
 
 
 def local_excess(power, half):
@@ -100,31 +96,44 @@ def peak_width(excess, idx):
     return hi - lo + 1
 
 
-def block_stability(x, n_fft, hop, sr, freq, block_s=1.0):
-    """该频率的窄带峰在多少比例的 1 秒块里出现。"""
-    win = hann(n_fft)
-    mag = stft_mag(x, n_fft, hop, win)
-    i = int(round(freq / (sr / n_fft)))
-    lo, hi = max(0, i - 1), min(mag.shape[0], i + 2)
-    band = np.sum(mag[lo:hi] ** 2, axis=0)
-    if band.size == 0:
+def block_stability(mag_r, mag_d, sr, hop, k, half, block_s=1.0, min_block_excess_db=3.0):
+    """该频率的窄带突出度在多少比例的 1 秒块里持续出现。
+
+    旧版曾用 `blocks > median(band) * 2` 比较同一 bin 的块均值与帧中位数，
+    导致“幅值恒定”的真实振铃音（均值≈中位数）稳定度算成 0.0 被漏报，
+    而普通起伏人声（均值>2×中位数）反而不筛选。
+    现改为在每个 1 秒块内算 bin k 相对自身局部谱中位数的突出度，并与 ref 同块比对。
+    """
+    nf = min(mag_r.shape[1], mag_d.shape[1])
+    if nf == 0:
         return 0.0
     per_block = max(1, int(round(block_s * sr / hop)))
-    nb = band.size // per_block
-    if nb == 0:
-        return float(np.mean(band > np.median(band) * 2))
-    blocks = band[:nb * per_block].reshape(nb, per_block).mean(axis=1)
-    ref = np.median(band)
-    return float(np.mean(blocks > ref * 2.0))
+    nb = nf // per_block
+    blocks = [(0, nf)] if nb == 0 else [(b * per_block, (b + 1) * per_block) for b in range(nb)]
+    lo = max(0, k - half)
+    hi = min(mag_d.shape[0], k + half + 1)
+    kk = k - lo
+    min_deg = min_block_excess_db * 0.5
+    hits = []
+    for b0, b1 in blocks:
+        pd_b = np.mean(mag_d[lo:hi, b0:b1] ** 2, axis=1)
+        pr_b = np.mean(mag_r[lo:hi, b0:b1] ** 2, axis=1)
+        ex_d = 10 * np.log10(pd_b[kk] + 1e-20) - float(np.median(10 * np.log10(pd_b + 1e-20)))
+        ex_r = 10 * np.log10(pr_b[kk] + 1e-20) - float(np.median(10 * np.log10(pr_b + 1e-20)))
+        hits.append(((ex_d - ex_r) >= min_block_excess_db) and (ex_d >= min_deg))
+    return float(np.mean(hits))
 
 
 def ring_one(ref_path, deg_path, a):
     ref, deg, lag = load_pair(ref_path, deg_path, a, truncate=True)
-    fr, pr = ltas(ref, a.n_fft, a.hop, a.sr)
-    _, pd = ltas(deg, a.n_fft, a.hop, a.sr)
+    fr, pr, mag_r = ltas(ref, a.n_fft, a.hop, a.sr)
+    _, pd, mag_d = ltas(deg, a.n_fft, a.hop, a.sr)
+    n_frames = int(min(mag_r.shape[1], mag_d.shape[1]))
     i0 = int(np.searchsorted(fr, a.search_lo))
     i1 = int(np.searchsorted(fr, a.search_hi))
     half = max(4, int(round(a.local_hz / (a.sr / a.n_fft))))
+    block_thr = min(3.0, 0.5 * a.min_excess_db)
+    min_deg_ex = getattr(a, "min_deg_excess_db", 3.0)
 
     ex_d = local_excess(pd, half)
     ex_r = local_excess(pr, half)
@@ -143,14 +152,12 @@ def ring_one(ref_path, deg_path, a):
         k = int(ii) + i0
         ex = float(ex_d[k] - ex_r[k])
         w = peak_width(ex_d, k)
-        if ex >= a.min_excess_db and w <= a.max_width_bin:
+        if ex >= a.min_excess_db and ex_d[k] >= min_deg_ex and w <= a.max_width_bin:
             cands.append((k, ex, w))
-    # block_stability 要对全段做 STFT，贵；只给 excess 最高的少数候选算，
-    # 这不是放宽判据（通过的仍是同一套三项门限），只是省掉明显没戏的峰。
     cands.sort(key=lambda t: -t[1])
     best = None
     for k, ex, w in cands[:8]:
-        st = block_stability(deg, a.n_fft, a.hop, a.sr, float(fr[k]))
+        st = block_stability(mag_r, mag_d, a.sr, a.hop, k, half, min_block_excess_db=block_thr)
         if st >= a.min_stability and (best is None or ex > best[1]):
             best = (k, ex, w, st)
 
@@ -162,19 +169,19 @@ def ring_one(ref_path, deg_path, a):
         k = int(np.argmax(seg)) + i0
         excess = float(ex_d[k] - ex_r[k])
         width = peak_width(ex_d, k)
-        stab = block_stability(deg, a.n_fft, a.hop, a.sr, float(fr[k]))
+        stab = block_stability(mag_r, mag_d, a.sr, a.hop, k, half, min_block_excess_db=block_thr)
         found = 0
     return dict(file=Path(deg_path).name, ring_found=found,
                 ring_freq_hz=round(float(fr[k]), 2), ring_excess_db=round(excess, 4),
                 ring_stability=round(stab, 4), ring_width_bin=int(width),
                 ring_ref_excess_db=round(float(ex_r[k]), 4),
                 ring_deg_excess_db=round(float(ex_d[k]), 4),
-                frames_total=int(pd.size), lag_ms=lag["lag_ms"],
+                frames_total=n_frames, lag_ms=lag["lag_ms"],
                 lag_status=lag["lag_status"],
-                params=(f"search={a.search_lo:g}-{a.search_hi:g}Hz nfft={a.n_fft} "
-                        f"local={a.local_hz:g}Hz minexcess={a.min_excess_db:g}dB "
-                        f"maxwidth={a.max_width_bin} minstab={a.min_stability:g} "
-                        f"maxdur={a.max_dur:g} align={a.align}"))
+                params=params_str(a, search=f"{a.search_lo:g}-{a.search_hi:g}Hz",
+                                  local=f"{a.local_hz:g}Hz", minexcess=f"{a.min_excess_db:g}dB",
+                                  mindeg=f"{min_deg_ex:g}dB", maxwidth=a.max_width_bin,
+                                  minstab=f"{a.min_stability:g}"))
 
 
 def main():
@@ -188,6 +195,8 @@ def main():
                     help="局部中位数窗口半宽（Hz），默认 200")
     ap.add_argument("--min-excess-db", type=float, default=6.0,
                     help="判定为振铃音的最小超出量（相对 ref），默认 6 dB")
+    ap.add_argument("--min-deg-excess-db", type=float, default=3.0,
+                    help="deg 自身局部突出度下限，防止 ref 凹陷造成虚高，默认 3 dB")
     ap.add_argument("--max-width-bin", type=int, default=4,
                     help="窄峰 -3 dB 全宽上限（bin），默认 4")
     ap.add_argument("--min-stability", type=float, default=0.5,
@@ -219,11 +228,14 @@ def main():
     out = Path(a.out) if a.out else Path("ring.csv")
     write_csv(out, rows, FIELDS)
     ex = [r["ring_excess_db"] for r in rows]
+    found_ex = [r["ring_excess_db"] for r in rows if r["ring_found"]]
     with redirect_stdout(StringIO()):
         write_summary(out.with_name(out.stem + "_summary.csv"),
                       "ring_excess_dB", ex,
                       extra={"metric": "ring_excess_dB", "n": len(ex),
                              "ring_found": sum(r["ring_found"] for r in rows),
+                             "ring_excess_median": round(float(np.median(ex)), 4),
+                             "ring_excess_found_median": round(float(np.median(found_ex)), 4) if found_ex else float("nan"),
                              "params": rows[0]["params"],
                              "note": "ring_found=1 才算检出固定频率振铃音；"
                                      "ring_excess_db<3dB 的行不要引用"})

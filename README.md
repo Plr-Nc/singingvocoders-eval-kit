@@ -247,16 +247,19 @@ python acceptance.py
 ```
 eval-kit/
 ├── run_eval.py            兼容入口（薄壳，转发到包内）
+├── stratify.py            兼容入口（音域/声部分层汇总 + 配对显著性检验）
 ├── acceptance.py          兼容入口
 ├── selftest_hfdiag.py     兼容入口
 ├── examples/ref|deg/      示例素材（4 对，含 1 条故意错位负样本）
 └── singeval/              真正的实现（pip 安装时只装这个包）
-    ├── run_eval.py        统一入口（默认四项，可 --only 启用新指标）
+    ├── run_eval.py        统一入口（默认四项，可 --only 启用扩展指标）
+    ├── stratify.py        音域（L1–L5）/ 声部分层与配对检验（Sign / Wilcoxon）
     ├── common.py          配对/读音频/写 CSV
     ├── hf_common.py       v1.1：只读复用 eval_hfdiag 的对齐与逐帧分解
     ├── eval_mcd.py  eval_lsd.py  eval_pesq.py  eval_hfdiag.py
     ├── eval_f0.py  eval_ring.py  eval_hfcurve.py  eval_hftime.py  eval_abslevel.py   ← v1.1 保留
-    ├── eval_alias.py  eval_smooth.py  eval_timbre.py                                  ← v1.1 未纳入
+    ├── eval_mrstft.py  eval_ahr_probe.py                                              ← v1.2 新增（MR-STFT/子带 & 模型探针）
+    ├── eval_alias.py  eval_smooth.py  eval_timbre.py                                  ← 实验性/未入默认
     ├── selftest_hfdiag.py  acceptance.py
     └── __init__.py
 ```
@@ -265,24 +268,32 @@ eval-kit/
 
 ---
 
-## v1.1 新增指标（默认不跑，须 `--only` 显式启用）
+## v1.1+ 新增指标（默认不跑，须 `--only` 显式启用）
 
 ```bash
-python run_eval.py --ref r/ --deg d/ -o out --only f0,ring,hfcurve,hftime,abslevel
+python run_eval.py --ref r/ --deg d/ -o out --only f0,ring,hfcurve,hftime,abslevel,mrstft
 python run_eval.py --ref r/ --deg d/ -o out --align none      # 对照组：关掉时延对齐
+python stratify.py --inputs pre=out_pre/ALL.csv amp=out_amp/ALL.csv --baseline pre -o strat_out/
+python singeval/eval_ahr_probe.py generate -o probe_ref/       # 模型级真 AHR 探针
+python singeval/eval_ahr_probe.py measure --deg probe_deg/ --ref probe_ref/ -o ahr.csv
 ```
 
 不给 `--only` 时仍只跑原来四项，**行为与耗时完全不变**。
 
-### 五个指标各回答什么问题
+### 六个诊断/扩展指标各回答什么问题
 
 | key | 回答什么 | 关键列 |
 |---|---|---|
-| `f0` | 音高准不准 | `f0_rmse_cent` / `f0_bias_cent` / `f0_corr` / `vuv_error_pct` / `f0_gross_error_pct` |
-| `ring` | 有没有**固定频率**的架构伪影（ConvTranspose 振铃音） | `ring_found` / `ring_freq_hz` / `ring_excess_db` / `ring_stability` |
-| `hfcurve` | 伪影**在哪个频段**（1 kHz 步长扫描） | `hfcurve_b1000_2000_dgap` … `hfcurve_b7000_8000_dgap`；长表 `<out>_bands.csv` |
+| `f0` | 音高准不准 | `ref_f0_median_hz` / `f0_rmse_cent` / `f0_bias_cent` / `f0_corr` / `vuv_error_pct` / `f0_gross_error_pct` |
+| `ring` | 有没有**固定频率**的架构伪影（窄峰振铃音） | `ring_found` / `ring_freq_hz` / `ring_excess_db` / `ring_stability` |
+| `hfcurve` | 伪影**在哪个频段**（1 kHz 步长扫描） | `hfcurve_b1000_2000_dgap` … `hfcurve_b7000_8000_dband`；长表 `<out>_bands.csv` |
 | `hftime` | 伪影**在什么时候**（最差 50 ms / 起音还是长音） | `worst_50ms_db` / `worst_50ms_at_s` / `worst_50ms_is_onset` / `onset_minus_sustain_db` |
-| `abslevel` | 绝对量：安静处有没有灌噪声、谐波有没有被稀释 | `quiet_diff_db` / `quiet_valid` / `hnr_bias_db` / `hnr_dev_db` |
+| `abslevel` | 绝对量：安静处有没有灌噪声、谐波有没有被稀释 | `quiet_diff_db` / `quiet_valid` / `hnr_bias_db` / `hnr_dev_db`（支持 `--hnr-band`） |
+| `mrstft` | 全频段多分辨率谱距离 + `0–22.05 kHz` 四段偏差 | `mrstft_sc` / `mrstft_mag_l1` / `subband_16000_22050_lsd_db` / `subband_16000_22050_energy_db` |
+
+另有独立辅助工具：
+- `stratify.py`（`singeval/stratify.py`）：按音域 `L1–L5`（`ref_f0_median_hz`）、声部（`Alto/Tenor/Bass/Soprano`）与 `--meta` 分组输出汇总表，并在多系统对比时输出配对符号检验与 Wilcoxon 检验。
+- `singeval/eval_ahr_probe.py`：生成标准谐波探针信号并测量声码器输出真实 **AHR（混叠谐波比）**。
 
 ### 读数顺序（四步，漏了第 0 步后面都不可信）
 
@@ -295,21 +306,15 @@ python run_eval.py --ref r/ --deg d/ -o out --align none      # 对照组：关�
 
 ### 已知局限
 
-- **`f0` 的数值路径只用 stub pyworld 验证过代码路径**（自检 RMSE 0.0000 / 相关 1.0000），
-  未验证 pyworld 真实行为。装上后必须重跑确认。
-- **`ring` 门限已在真实 40 对上标定**：选峰改为「先筛窄峰再取最大」后，
-  6 / 8 / 10 dB 分别检出 **33 / 17 / 6 每 40**；所有检出峰的
-  `ring_ref_excess_db` ≤+1 dB（ref 该处没峰）。
-  ⚠ **excess 高不等于能归因**：40 对里 15 首两个系统都检出，只有 6 首频率
-  相差 <200 Hz——跨系统一致才是强证据，报数前建议交叉确认。
-  它**不能唯一归因到 ConvTranspose**：更可能是两个系统共有的上游环节引入的
-- **`hfcurve` 高频段不稳**：示例上 5–6 kHz 只有 2/4 个文件过 30 帧阈值，
-  纳入低帧行会翻号。**必须按 `frames_used>=30` 过滤后再取中位。**
+- **`f0` 默认音域与提取器**：已对齐 PC-NSF-HiFiGAN 的 `65–1100 Hz`（`--f0-min/--f0-max`），`harvest` 直接调用不再叠加 `stonemask`。在无 `pyworld` 的环境会标 `backend=unavailable` 并正常退出，建议在含 `pyworld` 环境中运行以获得真实音高评测。
+- **`ring` 门限与稳定度修复说明**：早期 40 对标定数（6 / 8 / 10 dB 分别检出 **33 / 17 / 6 每 40**）基于旧版 `block_stability`；旧版用 `blocks > median(band)*2` 存在逻辑反转（会把幅值恒定的振铃音判成稳定度 0.0 漏报，而把普通起伏人声判成 1.0）。现已修复为按 1 秒块逐块计算局部谱突出度，并新增 `--min-deg-excess-db 3.0` 防止参考凹陷虚高、`frames_total` 改回真实帧数。**新版实测重标定（`min_deg_excess_db=3.0`）**：在 `eval_local` / `valid_wav`（各 20 对相同参考/生成对）上，`4 / 6 / 8 / 10 dB` 门限于 `pretrained` 分别检出 **20 / 13 / 5 / 2** 例，于 `local4000` 分别检出 **17 / 12 / 6 / 2** 例，跨系统同频（`|Δf| < 200 Hz`）一致峰为 **6 / 5 / 2 / 0** 对，且参考轨最大局部突出度 `<= 0.08 dB`；在 `eval_test`（100 对、`6 dB` 默认门限）上分别检出 **67/100**（`pretrained`）与 **65/100**（`local4000`），两系统同时检出的 53 对中有 **23/53** 对中心频率偏差 `< 200 Hz`（其中 11 kHz / 11025 Hz 附近最为集中）。
+  ⚠ **excess 高不等于能归因**：跨系统频率一致才是强证据，它**不能唯一归因到 ConvTranspose**，也可能是共有上游环节引入。
+- **`hfcurve` 高频段不稳**：示例上 5–6 kHz 只有 2/4 个文件过 30 帧阈值，且 1 kHz 窄带在 `f0 > 333 Hz` 时物理上难以容纳 3 个谐波峰。**必须按 `frames_used>=30` 过滤后再取中位**；`>4.5 kHz` 或高音段可配合新增的 `delta_band_db`（全子带能量差，不依赖找峰）一起看。
+- **`abslevel` 口径说明**：HNR 已加入 Hann 窗自身自相关除偏（Boersma 1993，消除低音区被压低 10+ dB 的系统性偏差）；默认仍在**全带**计算，如需专注高频段可加 `--hnr-band 3000 5000`。安静帧在“两边均低于 `-90 dBFS`”时才标无效，避免参考数字静音时掩盖待测灌噪。
 - **`mask_coverage` 跨文件不同**（示例 0.36~0.61），即 Δgap 覆盖的频带比例不同，
   跨文件比 Δgap 时要同时报这一列。
 - **没有可闻性结论**：全部指标都是偏离量，判可闻性须另做 ABX/MOS。
-- **没有通用频谱指标**：mel L1 / HF L1 / MR-STFT 未实现。
-- **没有分组统计**（音域/性别/是否训练集内歌手），平均值会掩盖"只在高音区崩"。
+- **分组统计与全频段谱指标已补齐**：见 `stratify.py`（`L1–L5` 音域/声部分层 + 配对检验）与 `--only mrstft`（覆盖 `0–22.05 kHz` 含 `16–22 kHz` 盲区，全带参考峰值固定地板）。真 AHR 探针见 `singeval/eval_ahr_probe.py`。
 
 ### 三个已写出但未纳入的脚本
 

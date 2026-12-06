@@ -33,17 +33,29 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from .common import Progress, die, ok, pair_files, warn, write_csv
-    from .hf_common import add_args, frame_deltas, load_pair
+    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv
+    from .hf_common import (
+        add_args,
+        band_slice,
+        frame_deltas_from_stft,
+        hann,
+        load_pair,
+        params_str,
+        stft_mag,
+    )
 except ImportError:
-    from common import Progress, die, ok, pair_files, warn, write_csv
-    from hf_common import add_args, frame_deltas, load_pair
+    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv
+    from hf_common import (
+        add_args,
+        band_slice,
+        frame_deltas_from_stft,
+        hann,
+        load_pair,
+        params_str,
+        stft_mag,
+    )
 
-for _s in (sys.stdout, sys.stderr):
-    try:
-        _s.reconfigure(errors="replace")
-    except Exception:  # noqa: BLE001
-        pass
+fix_stdio()
 
 
 def band_edges(a):
@@ -67,23 +79,36 @@ def curve_one(ref_path, deg_path, a, bands):
     name = Path(deg_path).name
     wide = {"file": name, "lag_ms": lag["lag_ms"], "lag_status": lag["lag_status"]}
     long_rows = []
+    win = hann(a.n_fft)
+    mr = stft_mag(ref, a.n_fft, a.hop, win)
+    md = stft_mag(deg, a.n_fft, a.hop, win)
+    nf = min(mr.shape[1], md.shape[1])
+    mr, md = mr[:, :nf], md[:, :nf]
     for lo, hi in bands:
-        dh, dg, _, _ = frame_deltas(ref, deg, a, lo, hi)
+        dh, dg, _, er = frame_deltas_from_stft(mr, md, a, lo, hi)
         nu = int(np.sum(np.isfinite(dh) & np.isfinite(dg)))
         h, g = _med(dh), _med(dg)
         # ΔHRR 逐帧相减再取中位（不是两个中位数相减）
         hrr = _med(dh - dg)
+        # 子带总能量比（不依赖谐波找峰，覆盖 >4.5 kHz 与高音 f0>333Hz 的丢帧段）
+        i0, i1 = band_slice(a.n_fft, a.sr, lo, hi)
+        br_p = np.sum(mr[i0:i1] ** 2, axis=0)
+        bd_p = np.sum(md[i0:i1] ** 2, axis=0)
+        keep_b = (er > np.percentile(er, a.frame_pct)) & (br_p > 0) & (bd_p > 0)
+        dband = _med(10 * np.log10(bd_p[keep_b] / br_p[keep_b])) if keep_b.any() else float("nan")
         tag = f"b{int(round(lo))}_{int(round(hi))}"
         wide[f"{tag}_dharm"] = h
         wide[f"{tag}_dgap"] = g
+        wide[f"{tag}_dband"] = dband
         wide[f"{tag}_frames"] = nu
         long_rows.append(dict(file=name, band_lo=lo, band_hi=hi,
                               delta_harm_db=h, delta_gap_db=g,
-                              delta_hrr_db=hrr,
+                              delta_hrr_db=hrr, delta_band_db=dband,
                               frames_used=nu, lag_status=lag["lag_status"]))
-    wide["params"] = (f"scan={a.scan_lo:g}-{a.scan_hi:g}Hz step={a.step_hz:g}Hz "
-                      f"nfft={a.n_fft} hop={a.hop} alpha={a.alpha} "
-                      f"maxdur={a.max_dur:g} align={a.align}")
+    wide["params"] = params_str(a, scan=f"{a.scan_lo:g}-{a.scan_hi:g}Hz",
+                                step=f"{a.step_hz:g}Hz", alpha=a.alpha,
+                                peak=f"{a.peak_db:g}dB", mindist=a.min_dist,
+                                framepct=f"{a.frame_pct:g}")
     return wide, long_rows
 
 
@@ -119,24 +144,45 @@ def main():
     write_csv(out, wide_rows, list(wide_rows[0].keys()))
     write_csv(out.with_name(out.stem + "_bands.csv"), long_rows,
               ["file", "band_lo", "band_hi", "delta_harm_db", "delta_gap_db",
-               "delta_hrr_db", "frames_used", "lag_status"])
+               "delta_hrr_db", "delta_band_db", "frames_used", "lag_status"])
 
-    print(f"\n{'='*60}")
+    summary_rows = []
+    print(f"\n{'='*68}")
     print(f"  频段扫描 {a.scan_lo:g}-{a.scan_hi:g} Hz，步长 {a.step_hz:g} Hz（{len(bands)} 档）")
-    print(f"  {'频段':<14}{'Δharm 中位':>11}{'Δgap 中位':>11}{'可用文件':>9}")
+    print(f"  {'频段':<14}{'Δharm 中位':>11}{'Δgap 中位':>11}{'Δband 中位':>12}{'可用文件':>9}")
     for lo, hi in bands:
         sub = [r for r in long_rows
                if r["band_lo"] == lo and r["frames_used"] >= 30
                and np.isfinite(r["delta_harm_db"])]
+        sub_b = [r["delta_band_db"] for r in long_rows
+                 if r["band_lo"] == lo and np.isfinite(r["delta_band_db"])]
+        db_med = round(float(np.median(sub_b)), 4) if sub_b else float("nan")
         if not sub:
-            print(f"  {lo:>5.0f}-{hi:<8.0f}{'—':>11}{'—':>11}{0:>9}")
+            summary_rows.append(dict(
+                band_lo=lo, band_hi=hi, n_valid_files=0,
+                delta_harm_median=float("nan"), delta_gap_median=float("nan"),
+                delta_hrr_median=float("nan"), delta_band_median=db_med,
+                params=wide_rows[0]["params"],
+            ))
+            db_s = f"{db_med:>+12.3f}" if np.isfinite(db_med) else f"{'—':>12}"
+            print(f"  {lo:>5.0f}-{hi:<8.0f}{'—':>11}{'—':>11}{db_s}{0:>9}")
             continue
-        print(f"  {lo:>5.0f}-{hi:<8.0f}"
-              f"{float(np.median([r['delta_harm_db'] for r in sub])):>+11.3f}"
-              f"{float(np.median([r['delta_gap_db'] for r in sub])):>+11.3f}"
-              f"{len(sub):>9}")
-    print("  ⚠ frames_used<30 的档位不可信；长表见 <out>_bands.csv")
-    print(f"{'='*60}")
+        dh_m = round(float(np.median([r['delta_harm_db'] for r in sub])), 4)
+        dg_m = round(float(np.median([r['delta_gap_db'] for r in sub])), 4)
+        hrr_m = round(float(np.median([r['delta_hrr_db'] for r in sub])), 4)
+        summary_rows.append(dict(
+            band_lo=lo, band_hi=hi, n_valid_files=len(sub),
+            delta_harm_median=dh_m, delta_gap_median=dg_m,
+            delta_hrr_median=hrr_m, delta_band_median=db_med,
+            params=wide_rows[0]["params"],
+        ))
+        db_s = f"{db_med:>+12.3f}" if np.isfinite(db_med) else f"{'—':>12}"
+        print(f"  {lo:>5.0f}-{hi:<8.0f}{dh_m:>+11.3f}{dg_m:>+11.3f}{db_s}{len(sub):>9}")
+    write_csv(out.with_name(out.stem + "_summary.csv"), summary_rows,
+              ["band_lo", "band_hi", "n_valid_files", "delta_harm_median",
+               "delta_gap_median", "delta_hrr_median", "delta_band_median", "params"])
+    print("  ⚠ frames_used<30 的谐波/空隙档位不可信；总能量偏差 Δband 见上表及 _bands.csv")
+    print(f"{'='*68}")
     ok(f"处理完成：{len(wide_rows)}/{len(pairs)}")
     return 0
 

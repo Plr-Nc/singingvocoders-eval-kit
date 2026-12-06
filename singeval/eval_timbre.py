@@ -44,19 +44,15 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from .common import Progress, die, ok, pair_files, warn, write_csv, write_summary
+    from .common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
     from .eval_hfdiag import stft_mag
-    from .hf_common import add_args, hann, load_pair
+    from .hf_common import add_args, hann, load_pair, params_str
 except ImportError:
-    from common import Progress, die, ok, pair_files, warn, write_csv, write_summary
+    from common import Progress, die, fix_stdio, ok, pair_files, warn, write_csv, write_summary
     from eval_hfdiag import stft_mag
-    from hf_common import add_args, hann, load_pair
+    from hf_common import add_args, hann, load_pair, params_str
 
-for _s in (sys.stdout, sys.stderr):
-    try:
-        _s.reconfigure(errors="replace")
-    except Exception:  # noqa: BLE001
-        pass
+fix_stdio()
 
 FIELDS = ["file", "ltas_dist_db", "ltas_corr", "env_corr_300_3400", "level_db",
           "n_bands", "lag_ms", "lag_status", "params"]
@@ -103,8 +99,7 @@ def timbre_one(ref_path, deg_path, a):
                 env_corr_300_3400=round(_corr(lr[sel], ld[sel]), 4) if sel.sum() >= 3 else float("nan"),
                 level_db=round(level, 4), n_bands=int(lr.size),
                 lag_ms=lag["lag_ms"], lag_status=lag["lag_status"],
-                params=(f"{a.band_lo:g}-{a.band_hi:g}Hz bands={a.n_bands} "
-                        f"nfft={a.n_fft} hop={a.hop} align={a.align}"))
+                params=params_str(a, band=f"{a.band_lo:g}-{a.band_hi:g}Hz", bands=a.n_bands))
 
 
 def main():

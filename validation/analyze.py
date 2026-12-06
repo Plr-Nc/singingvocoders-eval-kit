@@ -5,7 +5,7 @@
     python analyze.py --ref X --deg X --validate          # 自检
     python analyze.py --ref X --deg Y -o out/ --plot      # 顺便出图
 
-算法在 hfdiag.py（逐字复制自原 eval_hfdiag.py，未改动）。
+核心算法通过 hfdiag.py 垫片转发到 singeval/eval_hfdiag.py（单一实现源）。
 本文件只负责：参数解析、文件遍历、写 CSV、组织输出。
 """
 from __future__ import annotations
@@ -75,6 +75,7 @@ def summarize(rows, args):
         'hf_p25_median': med('hf_p25_db'),
         'level_db_median': med('level_db'),
         'mask_coverage_median': med('mask_coverage'),
+        'outlier_frames_pct_median': med('outlier_frames_pct'),
         'frames_pct_median': med('frames_pct'),
         'mask_coverage_range': (f'{min(col("mask_coverage")):.2f}-{max(col("mask_coverage")):.2f}'
                                 if col('mask_coverage') else 'nan'),
@@ -98,6 +99,9 @@ def print_result(r, n, n_total):
     print(f'  高频偏离 : {morph}，{gap}')
     print(f'  局部最差 : hf_p25={p25:+.2f} dB   电平差 : {lv:+.2f} dB（仅诊断）')
     print(f'  已扣电平 : Δharm_adj={r["delta_harm_adj_median"]:+.2f} dB')
+    out_pct = r.get('outlier_frames_pct_median', float('nan'))
+    if np.isfinite(out_pct) and out_pct > 0.05:
+        print(f'  ⚠ 超界帧占比中位 {out_pct*100:.1f}% —— 留下来的中位数可能偏乐观；先看 outlier_frames_pct 再引用')
     print(f'  ⚠ 偏离 ≠ 质量。判可闻性需另做 ABX / MOS。\n{"="*54}')
     ok(f'处理完成：{n}/{n_total} 个文件有效')
 

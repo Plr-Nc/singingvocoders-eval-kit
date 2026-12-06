@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import subprocess
 import sys
 import time
@@ -39,16 +40,19 @@ METRICS = {
     'hfcurve': ('eval_hfcurve.py', 'HFCurve', '频段扫描曲线'),
     'hftime': ('eval_hftime.py', 'HFTime', '时间结构（最差50ms/起音）'),
     'abslevel': ('eval_abslevel.py', 'AbsLevel', '安静帧电平+HNR'),
+    'mrstft': ('eval_mrstft.py', 'MRSTFT', '多分辨率谱距离+0-22k分段'),
 }
 # 不给 --only 时只跑这四个：保持原有行为与耗时
 DEFAULT_KEYS = ['mcd', 'lsd', 'pesq', 'hfdiag']
 # 只有这些指标接受 --align / --max-lag-ms，别的脚本收到会报错
 ALIGN_KEYS = {'hfdiag', 'ring', 'alias', 'hfcurve', 'hftime', 'abslevel',
-              'smooth', 'timbre', 'f0'}
+              'smooth', 'timbre', 'f0', 'mrstft'}
 try:  # 包内导入
-    from .common import AUDIO_EXTS as AUDIO_EXT
+    from .common import AUDIO_EXTS as AUDIO_EXT, fix_stdio
 except ImportError:  # 直接以脚本运行
-    from common import AUDIO_EXTS as AUDIO_EXT
+    from common import AUDIO_EXTS as AUDIO_EXT, fix_stdio
+
+fix_stdio()
 
 # AUDIO_EXTS 与评测脚本同源，杜绝两处列表不一致导致"报 N 对、实测 M 对"
 TIMEOUT = 3600
@@ -131,8 +135,13 @@ def run_one(key, args, outdir):
         cmd += ['--limit', str(args.limit)]
     if key in ALIGN_KEYS:
         cmd += ['--align', args.align, '--max-lag-ms', str(args.max_lag_ms)]
+        if getattr(args, 'window_mode', None):
+            cmd += ['--window-mode', args.window_mode]
+        if getattr(args, 'max_dur', None) is not None:
+            cmd += ['--max-dur', str(args.max_dur)]
 
     name = METRICS[key][1]
+    sub_env = dict(os.environ, PYTHONIOENCODING='utf-8')
     t0 = time.time()
     try:
         if args.verbose:
@@ -141,6 +150,7 @@ def run_one(key, args, outdir):
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding='utf-8', errors='replace', bufsize=1,
+                env=sub_env,
             )
             buf = []
             for line in proc.stdout:
@@ -157,7 +167,7 @@ def run_one(key, args, outdir):
             r = subprocess.run(
                 cmd, capture_output=True, text=True,
                 encoding='utf-8', errors='replace',
-                timeout=TIMEOUT,
+                timeout=TIMEOUT, env=sub_env,
             )
             code = r.returncode
             out_text, err_text = r.stdout, r.stderr
@@ -206,7 +216,12 @@ def write_env(outdir, args, keys):
         except Exception:  # noqa: BLE001
             lines.append(f'{m} (未安装)')
     lines.append(f'指标: {",".join(keys)}')
-    lines.append(f'align={args.align} max_lag_ms={args.max_lag_ms} limit={args.limit}')
+    lines.append(
+        f'align={args.align} max_lag_ms={args.max_lag_ms} limit={args.limit} '
+        f'window_mode={getattr(args, "window_mode", None) or "default"} '
+        f'max_dur={getattr(args, "max_dur", None) if getattr(args, "max_dur", None) is not None else "default(hfdiag/hfcurve/hftime=3s, ring/abslevel/f0/mrstft=full)"}'
+    )
+    lines.append('note=mcd/lsd/pesq 使用全文件且不做 --align 时延对齐')
     lines.append(f'ref={args.ref}')
     lines.append(f'deg={args.deg}')
     try:
@@ -277,6 +292,10 @@ def main():
                     help='时延对齐（只作用于 HFDiag 系指标），默认 auto')
     ap.add_argument('--max-lag-ms', type=float, default=200.0,
                     help='时延搜索上限（毫秒），默认 200')
+    ap.add_argument('--window-mode', choices=['head', 'energy'], default=None,
+                    help='截断窗口模式（仅作用于 HFDiag 系指标；默认各自沿用脚本默认 head）')
+    ap.add_argument('--max-dur', type=float, default=None,
+                    help='截断时长秒数（仅作用于 HFDiag 系指标；不传时 hfdiag/hfcurve/hftime=3s，ring/abslevel/f0=全长）')
     ap.add_argument('--serial', action='store_true', help='串行执行（默认并行）')
     ap.add_argument('-v', '--verbose', action='store_true',
                     help='实时显示各指标的进度输出')

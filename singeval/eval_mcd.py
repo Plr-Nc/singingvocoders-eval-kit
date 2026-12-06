@@ -18,13 +18,14 @@
 
 用法
 ----
-    python tools/eval/eval_mcd.py --ref 参考目录 --deg 待测目录 -o out.csv
-    python tools/eval/eval_mcd.py --ref A --deg B --dtw            # 长度不等时用
-    python tools/eval/eval_mcd.py --ref A --deg B --backend mfcc --order 24
+    python singeval/eval_mcd.py --ref 参考目录 --deg 待测目录 -o out.csv
+    python singeval/eval_mcd.py --ref A --deg B --dtw            # 长度不等时用
+    python singeval/eval_mcd.py --ref A --deg B --backend mfcc --order 24
 """
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import sys
 from pathlib import Path
 
@@ -82,6 +83,7 @@ def floor_power(sp: np.ndarray, floor_db: float | None) -> np.ndarray:
     return np.maximum(sp, thr)
 
 
+@lru_cache(maxsize=8)
 def _mel_filterbank(sr: int, n_fft: int, n_mels: int = 80, fmin: float = 0.0) -> np.ndarray:
     """HTK 风格三角滤波器组，(n_mels, bins)。"""
     fmax = sr / 2.0
@@ -156,9 +158,10 @@ def align_dtw(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     a: (T1, D), b: (T2, D)，返回对齐后的 (a', b')。
     """
     t1, t2 = a.shape[0], b.shape[0]
-    # 局部代价 sqrt(sum((a_i - b_j)^2))
-    diff = a[:, None, :] - b[None, :, :]
-    local = np.sqrt(np.sum(diff**2, axis=2))
+    # 使用 cdist 避免 (T1, T2, D) 三维临时张量导致长音频内存暴涨
+    from scipy.spatial.distance import cdist
+
+    local = cdist(a, b, metric="euclidean")
 
     inf = np.inf
     acc = np.full((t1 + 1, t2 + 1), inf)
@@ -260,6 +263,38 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=None, help="只处理前 N 对")
     args = ap.parse_args()
 
+    # ── 依赖检查：先检查 pyworld，避免无法计算时还先报一次 mfcc 降级警告 ───────
+    try:
+        import pyworld  # noqa: F401
+        pyworld_ok = True
+    except Exception:
+        pyworld_ok = False
+
+    if not pyworld_ok:
+        args.backend_resolved = "unavailable"
+        pairs = pair_files(args.ref, args.deg, limit=args.limit)
+        warn("没装 pyworld —— MCD 无法计算，本次输出 mcd_db=NaN / backend=unavailable")
+        warn("安装方式：pip install pyworld（部分 Python 版本无预编译 wheel，需编译器）")
+        rows = [{
+            "file": deg.name, "mcd_db": float("nan"), "frames_used": 0,
+            "dim": args.order, "backend": "unavailable", "sr": args.sr,
+            "dtw": int(args.dtw),
+        } for _, deg in pairs]
+        if args.out:
+            write_csv(args.out, rows, list(rows[0].keys()))
+            summary_path = Path(args.out).with_name(Path(args.out).stem + "_summary.csv")
+        else:
+            summary_path = "mcd_summary.csv"
+        write_summary(
+            summary_path, "MCD_dB", [],
+            extra={
+                "backend": "unavailable", "sr": args.sr, "order": args.order,
+                "alpha": args.alpha, "dtw": int(args.dtw),
+                "note": "pyworld 缺失，MCD 未计算；安装后重跑即可",
+            },
+        )
+        return
+
     # 后端选择
     if args.backend in ("auto", "pysptk"):
         try:
@@ -284,39 +319,6 @@ def main() -> None:
     info("提示：完全相同音频的 MCD 应为 0（可用作回归测试）")
 
     pairs = pair_files(args.ref, args.deg, limit=args.limit)
-
-    # ── 依赖降级：pyworld 缺失不算"指标失败" ───────────────────────────────
-    # 两个后端（pysptk / mfcc）都要先由 pyworld 求谱包络，所以缺它 MCD 无法计算。
-    # 此时写出 mcd_db=NaN / backend=unavailable 的明细与空 summary 并正常退出，
-    # 让上层据此把该指标标为"跳过"而不是"失败"——避免一个可选依赖把整批评测判死。
-    try:
-        import pyworld  # noqa: F401
-        pyworld_ok = True
-    except Exception:
-        pyworld_ok = False
-
-    if not pyworld_ok:
-        warn("没装 pyworld —— MCD 无法计算，本次输出 mcd_db=NaN / backend=unavailable")
-        warn("安装方式：pip install pyworld（部分 Python 版本无预编译 wheel，需编译器）")
-        rows = [{
-            "file": deg.name, "mcd_db": float("nan"), "frames_used": 0,
-            "dim": args.order, "backend": "unavailable", "sr": args.sr,
-            "dtw": int(args.dtw),
-        } for _, deg in pairs]
-        if args.out:
-            write_csv(args.out, rows, list(rows[0].keys()))
-            summary_path = Path(args.out).with_name(Path(args.out).stem + "_summary.csv")
-        else:
-            summary_path = "mcd_summary.csv"
-        write_summary(
-            summary_path, "MCD_dB", [],
-            extra={
-                "backend": "unavailable", "sr": args.sr, "order": args.order,
-                "alpha": args.alpha, "dtw": int(args.dtw),
-                "note": "pyworld 缺失，MCD 未计算；安装后重跑即可",
-            },
-        )
-        return
 
     rows: list[dict] = []
     values: list[float] = []

@@ -14,6 +14,12 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors='replace')
+    except Exception:  # noqa: BLE001
+        pass
+
 import numpy as np
 import soundfile as sf
 
@@ -65,19 +71,21 @@ def inject(f0, gdb, noise=-50):
 
 
 def find_real_ref():
-    """优先用包内 examples/ref，其次向上找 valid_wav/ref；都没有返回 None。"""
-    for base in [Path.cwd(), Path(__file__).resolve().parent]:
+    """优先用包内 examples/ref，其次向上找 examples/ref 或 valid_wav/ref；都没有返回 None。"""
+    here = Path(__file__).resolve().parent
+    for base in [Path.cwd(), here, here.parent]:
         for sub in ('examples/ref', 'valid_wav/ref'):
             c = base / sub
             if c.is_dir() and list(c.glob('*.wav')):
                 return c
-    for base in [Path.cwd(), Path(__file__).resolve().parent, *Path(__file__).resolve().parents]:
-        c = base / 'valid_wav' / 'ref'
-        if c.is_dir():
-            return c
+    for base in [Path.cwd(), here, *here.parents]:
+        for sub in ('examples/ref', 'valid_wav/ref'):
+            c = base / sub
+            if c.is_dir() and list(c.glob('*.wav')):
+                return c
     for base in [Path.cwd(), *Path.cwd().parents]:
         c = base / 'code' / 'SingingVocoders-hifigan' / 'valid_wav' / 'ref'
-        if c.is_dir():
+        if c.is_dir() and list(c.glob('*.wav')):
             return c
     return None
 

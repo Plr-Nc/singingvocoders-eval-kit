@@ -17,6 +17,7 @@ hf_out/
 *_detail.csv
 *_summary.csv
 *_bands.csv
+real_injection_results.csv
 ALL.csv
 ENV.txt
 *.zip

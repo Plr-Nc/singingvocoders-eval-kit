@@ -12,25 +12,29 @@ import argparse
 import numpy as np
 
 try:  # 包内导入
-    from .common import info, load_audio, warn
+    from .common import fix_stdio, info, load_audio, warn
     from .eval_hfdiag import (
         LAG_DEADZONE_MS,
         MAX_FRAME_DB,
         estimate_lag,
         frame_mask,
+        params_str as _hfdiag_params_str,
         shift_align,
         stft_mag,
     )
 except ImportError:  # 直接以脚本运行
-    from common import info, load_audio, warn
+    from common import fix_stdio, info, load_audio, warn
     from eval_hfdiag import (
         LAG_DEADZONE_MS,
         MAX_FRAME_DB,
         estimate_lag,
         frame_mask,
+        params_str as _hfdiag_params_str,
         shift_align,
         stft_mag,
     )
+
+fix_stdio()
 
 # 与 eval_hfdiag 的默认值保持一致：口径不同会让两个脚本的数不可比
 DEFAULTS = dict(sr=44100, n_fft=4096, hop=256, band_lo=3000., band_hi=5000.,
@@ -72,6 +76,8 @@ def align_pair(ref, deg, sr, max_lag_ms=200.0, mode="auto"):
     lag["lag_reliable"] = 1.0 if est["reliable"] else 0.0
     if not est["reliable"]:
         lag["lag_status"] = "unreliable_boundary" if est["at_boundary"] else "unreliable"
+        warn(f"时延不可信（{est['reason']}，{est['n_windows']} 窗，"
+             f"中位 {est['median_ms']:.2f} ms，漂 {est['spread_ms']:.2f} ms），本次不做对齐")
     elif est["median_ms"] < LAG_DEADZONE_MS:
         lag["lag_ms"], lag["lag_status"] = 0.0, "zero"
     elif est["lag"] != 0:
@@ -143,17 +149,27 @@ def band_slice(n_fft, sr, lo, hi):
     return int(np.searchsorted(freqs, lo)), int(np.searchsorted(freqs, hi))
 
 
-def frame_deltas(ref, deg, a, lo=None, hi=None):
-    """逐帧分解：返回 (Δharm, Δgap, 掩码覆盖率, ref 带能量)。
+def params_str(a, **extra):
+    """统一口径串：复用 eval_hfdiag 口径规范，覆盖 sr/max_dur/window_mode/align/max_lag_ms。"""
+    base = (
+        f"sr={getattr(a, 'sr', 44100)} "
+        f"nfft={getattr(a, 'n_fft', DEFAULTS['n_fft'])} "
+        f"hop={getattr(a, 'hop', DEFAULTS['hop'])} "
+        f"maxdur={getattr(a, 'max_dur', 0.0):g} "
+        f"mode={getattr(a, 'window_mode', 'head')} "
+        f"align={getattr(a, 'align', 'auto')} "
+        f"maxlag={getattr(a, 'max_lag_ms', 200.0):g}ms"
+    )
+    if extra:
+        extras = " ".join(f"{k}={v}" for k, v in extra.items())
+        return f"{extras} {base}"
+    return _hfdiag_params_str(a)
 
-    与 hfdiag_one 的逐帧循环同逻辑（同一套找峰、同一套 ±60 dB 保护），
-    区别只是把中间序列返回出来，供时间结构/可闻性/频段扫描复用。
-    """
+
+def frame_deltas_from_stft(mr, md, a, lo=None, hi=None):
+    """复用已算好的 STFT 幅度谱做逐帧谐波/空隙分解，避免多频段扫描时重复算 STFT。"""
     lo = a.band_lo if lo is None else lo
     hi = a.band_hi if hi is None else hi
-    win = hann(a.n_fft)
-    mr = stft_mag(ref, a.n_fft, a.hop, win)
-    md = stft_mag(deg, a.n_fft, a.hop, win)
     nf = min(mr.shape[1], md.shape[1])
     mr, md = mr[:, :nf], md[:, :nf]
     i0, i1 = band_slice(a.n_fft, a.sr, lo, hi)
@@ -180,18 +196,33 @@ def frame_deltas(ref, deg, a, lo=None, hi=None):
     return dh, dg, cov, er
 
 
+def frame_deltas(ref, deg, a, lo=None, hi=None):
+    """逐帧分解：返回 (Δharm, Δgap, 掩码覆盖率, ref 带能量)。
+
+    与 hfdiag_one 的逐帧循环同逻辑（同一套找峰、同一套 ±60 dB 保护），
+    区别只是把中间序列返回出来，供时间结构/可闻性/频段扫描复用。
+    """
+    win = hann(a.n_fft)
+    mr = stft_mag(ref, a.n_fft, a.hop, win)
+    md = stft_mag(deg, a.n_fft, a.hop, win)
+    return frame_deltas_from_stft(mr, md, a, lo=lo, hi=hi)
+
+
 def frame_time(n_frames, hop, sr):
-    """帧序号 → 帧中心时刻（秒）。"""
-    return (np.arange(n_frames) * hop + hop / 2.0) / sr
+    """帧序号 → 帧中心时刻（秒）。stft_mag 两端各补 n_fft//2，第 0 帧中心在 0.0 s。"""
+    return np.arange(n_frames, dtype=np.float64) * hop / sr
 
 
-def onset_mask(er, hop, sr, rise_db=6.0, win_ms=20.0):
+def onset_mask(er, hop, sr, rise_db=6.0, win_ms=40.0, floor_rel=1e-5):
     """起音帧：短时能量比 win_ms 之前上升超过 rise_db。
 
-    用 ref 的带能量判定（不依赖待测信号，避免把伪影当起音）。
+    用 ref 的能量判定（不依赖待测信号，避免把伪影当起音），并加相对峰值地板
+    防止数字静音里的微弱底噪跳变误触发。
     """
     w = max(1, int(round(win_ms / 1000.0 * sr / hop)))
-    e_db = 10 * np.log10(er + 1e-12)
+    peak = float(np.max(er)) if er.size else 0.0
+    e_safe = np.maximum(er, peak * floor_rel) if peak > 0 else er
+    e_db = 10 * np.log10(e_safe + 1e-12)
     out = np.zeros(er.size, dtype=bool)
     if e_db.size <= w:
         return out

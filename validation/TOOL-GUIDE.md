@@ -2,8 +2,8 @@
 
 一套"诊断仪 + 校准证书 + 出图"的高频伪影分析工具。
 
-**算法未改动**：核心三个函数逐字复制自 `tools/eval/eval_hfdiag.py`，
-本目录只做封装（统一入口、验证合并、出图）。
+**算法同源**：核心算法通过 `hfdiag.py` / `common.py` 垫片直接转发自 `singeval/eval_hfdiag.py` 与 `singeval/common.py`（单一实现源），
+本目录只做封装（独立分析入口、验证脚本、出图）。
 
 ---
 
@@ -87,7 +87,7 @@ python validate.py --sweep     # 附噪声底 × f0 扫描曲线
 | `delta_harm_median` / `delta_harm_adj_median` | 主指标 / 扣电平后 |
 | `delta_gap_median` / `delta_hrr_median` | 空隙 / 恒等式分量 |
 | `hf_p25_median` / `level_db_median` | 局部最差 / 电平差 |
-| `mask_coverage_median` / `mask_coverage_range` / `frames_pct_median` | 掩码/帧覆盖 |
+| `mask_coverage_median` / `mask_coverage_range` / `outlier_frames_pct_median` / `frames_pct_median` | 掩码/超界丢弃/帧覆盖 |
 | `params` / `note` | 口径 / 提示 |
 
 **`mean` 是平均值口径，和 `*_median` 不同，报数只用后者。**
